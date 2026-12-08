@@ -23,3 +23,5 @@ release-assets/
 .release-build/
 __pycache__/
 RoomInventory.xcodeproj/
+
+AGENTS.md

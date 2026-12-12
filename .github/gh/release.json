@@ -1,32 +1,32 @@
 {
-  "version": "2.102.0",
-  "source_commit": "fc4b137cdef0a6bd28fd461b7cf9c84a5812a8cd",
-  "go_version": "go1.27.1",
-  "reviewed_on": "2026-10-16",
+  "version": "2.106.0",
+  "source_commit": "529111a21612ff1e29dc45e567a157df24e0e243",
+  "go_version": "go1.27.5",
+  "reviewed_on": "2026-11-28",
   "artifacts": {
     "linux_amd64": {
-      "asset": "gh_2.102.0_linux_amd64.tar.gz",
-      "member": "gh_2.102.0_linux_amd64/bin/gh",
-      "archive_sha256": "bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386",
-      "binary_sha256": "7469124f706944133d6a169691dd1c6c3511b12e85878d255e044e2948df4c9b"
+      "asset": "gh_2.106.0_linux_amd64.tar.gz",
+      "member": "gh_2.106.0_linux_amd64/bin/gh",
+      "archive_sha256": "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+      "binary_sha256": "8b9e0e460b7373a42296b83d2683b12af7f2c6e0c7007d01252fc066acbf83cb"
     },
     "linux_arm64": {
-      "asset": "gh_2.102.0_linux_arm64.tar.gz",
-      "member": "gh_2.102.0_linux_arm64/bin/gh",
-      "archive_sha256": "7862c86c72f43df3a2d93ddde6f473285b4e2af61b494849846827e513ef6484",
-      "binary_sha256": "93308395c2d296a63a662742c6366e4db413d2a4870d07bd9b84e491c065d65d"
+      "asset": "gh_2.106.0_linux_arm64.tar.gz",
+      "member": "gh_2.106.0_linux_arm64/bin/gh",
+      "archive_sha256": "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67",
+      "binary_sha256": "a97fbba520e240e7fd12eed8abdd5325750757b4a65a2448c0f8d0e71d29a217"
     },
     "macOS_amd64": {
-      "asset": "gh_2.102.0_macOS_amd64.zip",
-      "member": "gh_2.102.0_macOS_amd64/bin/gh",
-      "archive_sha256": "b245f24eb2bf5f75b426b4c26da3651a107f8d5b6f4fddfbfccc5679041378b3",
-      "binary_sha256": "df615405bcf707c5855f22c8be477c62cd7f7af743de75c4805c2b375b3a479c"
+      "asset": "gh_2.106.0_macOS_amd64.zip",
+      "member": "gh_2.106.0_macOS_amd64/bin/gh",
+      "archive_sha256": "f43a04a5ffe0717e2e39d7591cbc50db24c6c38d09d0ea4998be27cd197758e3",
+      "binary_sha256": "77b48ef833beeebc9f0e1692d6fda27a7587e1b35b68e82b592be9bb973d633b"
     },
     "macOS_arm64": {
-      "asset": "gh_2.102.0_macOS_arm64.zip",
-      "member": "gh_2.102.0_macOS_arm64/bin/gh",
-      "archive_sha256": "da922c20d1792e5b2cbf375593d7a658acf034c12c84e007e71c76ef959c337e",
-      "binary_sha256": "8a4258433c81106343144857750316241759d06dcf16265cf3c4864a8f2f2ad6"
+      "asset": "gh_2.106.0_macOS_arm64.zip",
+      "member": "gh_2.106.0_macOS_arm64/bin/gh",
+      "archive_sha256": "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6",
+      "binary_sha256": "0a46446a5eb024301670cde2fc78025e5489849809bc3597234a9a01b08e18ff"
     }
   }
 }

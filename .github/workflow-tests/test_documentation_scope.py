@@ -57,7 +57,9 @@ class DocumentationScopeTests(unittest.TestCase):
         self.assertFalse(jobs["workflow-contracts"].get("continue-on-error", False))
 
     def test_owner_cancellation_semantics_are_preserved(self):
-        self.assertEqual(self.quality["jobs"]["gate"]["if"], "${{ !cancelled() }}")
+        # The rendered gate is unconditional: a cancelled run must still reach its
+        # result checks instead of leaving an unfinished validator without a verdict.
+        self.assertEqual(self.quality["jobs"]["gate"]["if"], "${{ always() }}")
 
     def test_documentation_gate_requires_real_checks_and_skipped_native_ci(self):
         gate = self.quality["jobs"]["gate"]

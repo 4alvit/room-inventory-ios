@@ -19,25 +19,14 @@ import (
 const maxArchive = 32 * 1024 * 1024
 
 func download(address, output string) error {
-	if runtime.Version() != "go1.27.2" || !fips140.Enabled() {
-		return errors.New("downloader requires Go 1.27.2 and GODEBUG=fips140=on")
+	if runtime.Version() != "go1.27.5" || !fips140.Enabled() {
+		return errors.New("downloader requires Go 1.27.5 and GODEBUG=fips140=on")
 	}
 	parsed, err := url.Parse(address)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return errors.New("download requires an HTTPS URL without credentials")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   60 * time.Second,
-		CheckRedirect: func(request *http.Request, via []*http.Request) error {
-			if request.URL.Scheme != "https" || request.URL.User != nil || len(via) >= 10 {
-				return errors.New("redirect must retain HTTPS and stay within ten hops")
-			}
-			return nil
-		},
-	}
+	client := newDownloadClient()
 	// One deadline covers every attempt, redirect, response body and retry wait.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -57,6 +46,23 @@ func download(address, output string) error {
 	return closeErr
 }
 
+func newDownloadClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       60 * time.Second,
+		CheckRedirect: checkDownloadRedirect,
+	}
+}
+
+func checkDownloadRedirect(request *http.Request, via []*http.Request) error {
+	if request.URL.Scheme != "https" || request.URL.User != nil || len(via) >= 10 {
+		return errors.New("redirect must retain HTTPS and stay within ten hops")
+	}
+	return nil
+}
+
 // fetchArchive retries only completed transient HTTP responses. Transport and
 // body errors return immediately; checksum validation remains in the installer.
 func fetchArchive(ctx context.Context, client *http.Client, address string, wait func(context.Context, time.Duration) error) ([]byte, error) {
@@ -73,24 +79,12 @@ func fetchArchive(ctx context.Context, client *http.Client, address string, wait
 			return nil, err
 		}
 		if response.StatusCode == http.StatusOK {
-			defer response.Body.Close()
-			if response.ContentLength > maxArchive {
-				return nil, errors.New("archive exceeds size limit")
-			}
-			data, err := io.ReadAll(io.LimitReader(response.Body, maxArchive+1))
-			if err != nil {
-				return nil, err
-			}
-			if len(data) > maxArchive {
-				return nil, errors.New("archive exceeds size limit")
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return data, nil
+			return readArchive(ctx, response)
 		}
-		response.Body.Close()
 		statusError := fmt.Errorf("download returned HTTP %d", response.StatusCode)
+		if err := response.Body.Close(); err != nil {
+			return nil, errors.Join(statusError, fmt.Errorf("close response body: %w", err))
+		}
 		switch response.StatusCode {
 		case http.StatusTooManyRequests, http.StatusInternalServerError,
 			http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
@@ -109,6 +103,30 @@ func fetchArchive(ctx context.Context, client *http.Client, address string, wait
 		}
 	}
 	return nil, errors.New("download attempts exhausted")
+}
+
+// readArchive closes the successful response and checks its size and deadline.
+func readArchive(ctx context.Context, response *http.Response) (archive []byte, resultErr error) {
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			archive = nil
+			resultErr = errors.Join(resultErr, fmt.Errorf("close response body: %w", err))
+		}
+	}()
+	if response.ContentLength > maxArchive {
+		return nil, errors.New("archive exceeds size limit")
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxArchive+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxArchive {
+		return nil, errors.New("archive exceeds size limit")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func retryDelay(header string, now time.Time, minimum time.Duration) (time.Duration, error) {

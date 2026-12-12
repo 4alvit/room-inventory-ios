@@ -19,13 +19,15 @@ rc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rc)
 
 
-def http_response(status=0, stdout=b"{}"):
+def http_response(status=0, stdout=b"{}", link=None):
     """Create a complete gh --include response with deterministic header bytes."""
+    headers = b"Content-Type: application/json\r\n"
+    if link is not None:
+        headers += b"Link: " + link + b"\r\n"
     return subprocess.CompletedProcess(
         [],
         bool(status),
-        f"HTTP/2.0 {status or 200} Test\nContent-Type: application/json\r\n\r\n".encode()
-        + stdout,
+        f"HTTP/2.0 {status or 200} Test\n".encode() + headers + b"\r\n" + stdout,
         f"gh: API failed (HTTP {status})".encode() if status else b"",
     )
 
@@ -37,11 +39,19 @@ class ResponseFramingTests(unittest.TestCase):
         self.enterContext(
             patch.dict(os.environ, {"RELEASE_REQUIRE_WORKFLOW_SCOPE": ""})
         )
+        self.enterContext(
+            patch.object(rc, "resolve_executable", side_effect=lambda name: name)
+        )
         self.gh = rc.GitHub("example/project")
 
     @staticmethod
     def failed(stderr=b"unexpected EOF", stdout=b"", code=1):
         return subprocess.CompletedProcess([], code, stdout, stderr)
+
+    @staticmethod
+    def timeout(seconds, output):
+        """A bounded command timeout carrying the bytes gh wrote before it stopped."""
+        return rc.ProcessTimeout(seconds, output, b"")
 
     def test_partial_binary_body_status_lines_do_not_veto_whole_retry(self):
         for path, newline, status, failure in product(
@@ -57,14 +67,14 @@ class ResponseFramingTests(unittest.TestCase):
                 partial = header + newline + b"partial binary" + newline
                 partial += f"HTTP/2.0 {status} body data".encode() + newline
                 result = (
-                    subprocess.TimeoutExpired(["gh"], 120, output=partial)
+                    self.timeout(120, partial)
                     if failure == "timeout"
                     else self.failed(stdout=partial)
                 )
                 with (
                     patch.object(
-                        rc.subprocess,
-                        "run",
+                        rc,
+                        "run_process",
                         side_effect=[result, http_response(stdout=b"COMPLETE")],
                     ) as run,
                     patch.object(rc.time, "sleep") as sleep,
@@ -95,7 +105,7 @@ class ResponseFramingTests(unittest.TestCase):
                     partial += newline + b"partial response body"
                 result = subprocess.TimeoutExpired(["gh"], 30, output=partial)
                 with (
-                    patch.object(rc.subprocess, "run", side_effect=[result]) as run,
+                    patch.object(rc, "run_process", side_effect=[result]) as run,
                     patch.object(rc.time, "sleep") as sleep,
                 ):
                     with self.assertRaises(rc.GitHubError) as error:
@@ -107,15 +117,21 @@ class ResponseFramingTests(unittest.TestCase):
     def test_later_partial_page_denials_still_veto_retry(self):
         for status, failure in product((401, 403, 404, 429), ("timeout", "eof")):
             with self.subTest(status=status, failure=failure):
-                partial = http_response(stdout=b'[{"id":1}]\n').stdout
-                partial += f"HTTP/2.0 {status} Denied\r\n".encode()
+                partial = http_response(
+                    stdout=b'[{"id":1}]',
+                    link=(
+                        b"<https://api.github.com/repos/example/project/releases"
+                        b'?per_page=100&page=2>; rel="next"'
+                    ),
+                ).stdout
+                partial += b"\n" + f"HTTP/2.0 {status} Denied\r\n".encode()
                 result = (
-                    subprocess.TimeoutExpired(["gh"], 30, output=partial)
+                    self.timeout(30, partial)
                     if failure == "timeout"
                     else self.failed(stdout=partial)
                 )
                 with (
-                    patch.object(rc.subprocess, "run", side_effect=[result]) as run,
+                    patch.object(rc, "run_process", side_effect=[result]) as run,
                     patch.object(rc.time, "sleep") as sleep,
                 ):
                     with self.assertRaises(rc.GitHubError) as error:
@@ -128,13 +144,11 @@ class ResponseFramingTests(unittest.TestCase):
         for status in (401, 403, 404, 429):
             with self.subTest(status=status):
                 body = json.dumps([{"text": f"body\nHTTP/2.0 {status} data"}]).encode()
-                result = subprocess.TimeoutExpired(
-                    ["gh"], 30, output=http_response(stdout=body).stdout
-                )
+                result = self.timeout(30, http_response(stdout=body).stdout)
                 with (
                     patch.object(
-                        rc.subprocess,
-                        "run",
+                        rc,
+                        "run_process",
                         side_effect=[result, http_response(stdout=b'[{"id":2}]')],
                     ) as run,
                     patch.object(rc.time, "sleep"),
@@ -144,11 +158,11 @@ class ResponseFramingTests(unittest.TestCase):
 
     def test_timed_out_body_status_cannot_establish_optional_absence(self):
         partial = http_response(stdout=b"partial\nHTTP/2.0 404 body data").stdout
-        result = subprocess.TimeoutExpired(["gh"], 30, output=partial)
+        result = self.timeout(30, partial)
         with (
             patch.object(
-                rc.subprocess,
-                "run",
+                rc,
+                "run_process",
                 side_effect=[result, http_response(stdout=b'{"id":7}')],
             ) as run,
             patch.object(rc.time, "sleep"),
@@ -165,12 +179,12 @@ class ResponseFramingTests(unittest.TestCase):
             for failure in ("timeout", "eof"):
                 with self.subTest(partial=partial, failure=failure):
                     result = (
-                        subprocess.TimeoutExpired(["gh"], 120, output=partial)
+                        self.timeout(120, partial)
                         if failure == "timeout"
                         else self.failed(stdout=partial)
                     )
                     with (
-                        patch.object(rc.subprocess, "run", side_effect=[result]) as run,
+                        patch.object(rc, "run_process", side_effect=[result]) as run,
                         patch.object(rc.time, "sleep") as sleep,
                     ):
                         with self.assertRaises(rc.GitHubError) as error:

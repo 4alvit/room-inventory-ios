@@ -1,15 +1,15 @@
 # Qualified GitHub CLI for release operations
 
-Generated release jobs install official GitHub CLI **2.102.0**, built with **Go 1.27.1**,
+Generated release jobs install official GitHub CLI **2.106.0**, built with **Go 1.27.5**,
 before prepare, candidate publication, stable promotion and final publication.
 `.github/gh/release.json` pins both archive and extracted executable SHA-256 for
 native Linux/macOS amd64/arm64. The checksums were checked against the official
-[release](https://github.com/cli/cli/releases/tag/v2.102.0) and all four binaries
+[release](https://github.com/cli/cli/releases/tag/v2.106.0) and all four binaries
 were inspected with `go version -m`. Source commit:
-`fc4b137cdef0a6bd28fd461b7cf9c84a5812a8cd`. The upstream MIT notice is retained in
+`529111a21612ff1e29dc45e567a157df24e0e243`. The upstream MIT notice is retained in
 `.github/gh/LICENSE`; `gh licenses` lists the binary's dependency notices.
 
-The installer requires Go 1.27.2 to run a small standard-library-only HTTPS
+The installer requires Go 1.27.5 to run a small standard-library-only HTTPS
 downloader under `GODEBUG=fips140=on`. It rejects HTTP, HTTPS downgrade redirects,
 more than ten redirects, oversized responses and errors. No operator credential
 is sent to the download endpoint. The installer checks the archive, reads exactly
@@ -18,6 +18,49 @@ version, and atomically replaces the selected output only after validation.
 `--check` needs no Go compiler: the exact binary hash identifies the inspected
 Go build and requires the same FIPS runtime setting. Unsupported platforms fail.
 
+The downloader compiler is pinned separately from the retained CLI executable.
+That compiler is Go 1.27.5, which includes the standard-library fix for
+GO-2026-6859. The official CLI binaries above embed Go 1.27.4, so they do not
+inherit that fix; changing the bootstrap compiler does not change or requalify
+them.
+
+The downloader makes at most three top-level GET attempts for HTTP 429, 500,
+502, 503 or 504. One 60-second deadline covers all attempts, redirects, response
+bodies and retry waits. Failed responses close before the next attempt. The
+minimum waits are one and two seconds; a valid `Retry-After` can increase a wait
+only if it fits the remaining deadline. Malformed or excessive values fail.
+Transport, TLS, response-body, size, other HTTP status and later checksum or
+version failures are not retried. Publication writes keep their separate
+single-attempt policy.
+
+The release process supervisor supports Linux with Python 3.12 or newer and
+macOS with Python 3.13 or newer. macOS Python 3.12 does not expose the
+`waitid(WNOWAIT)` capability needed to retain process-group identity during
+cleanup. Unsupported operating-system/runtime combinations fail closed before
+starting a process. The supervisor starts a fixed internal wrapper as the
+process-group leader and sends the target argv over a private bounded pipe, not
+the wrapper command line. It captures stdout and stderr under one aggregate
+byte limit. The wrapper stays alive after reporting the target exit status; the
+parent signals the group before draining inherited output pipes and reaping the
+wrapper, so a reused PID is never used as a process-group ID. Timeout,
+cancellation and output-limit cleanup use the same ordering. On ordinary target
+exit, the wrapper waits for and reaps the target before reporting its status. On
+timeout, cancellation or output-limit cleanup, the parent kills the still-live
+wrapper's owned process group; the target may consequently be reparented to
+init/launchd instead of being waitpid-reaped by the wrapper. Successful group
+signaling means the kernel accepted SIGKILL for at least one eligible member
+of the owned process group while the wrapper pinned its identity; it does not
+prove every group member exited. Bounded wrapper reap and pipe EOF bound the
+local call, not every descendant's lifetime. Processes that deliberately move
+into another group/session, cannot be signaled, or remain uninterruptible
+require an outer process/container cleanup boundary. A systemd
+`KillMode=control-group` boundary exists only when this helper runs inside that
+unit; otherwise the caller must provide an equivalent. A signal-permission
+failure or other unverified group-signal error fails closed and is not proof
+that descendants stopped. Windows browser checks do not invoke this helper.
+The caller's command timeout starts after `Popen` returns, so time spent inside
+the operating system's process-creation call is outside that deadline.
+
 `--archive FILE --output PATH` installs an already downloaded archive without
 network access or a Go compiler. The same size, archive hash, native executable
 hash, FIPS runtime setting, version and atomic replacement checks still apply;
@@ -25,7 +68,7 @@ an invalid archive never falls back to downloading. Private runner image builds
 use this mode after a bounded, unauthenticated HTTPS download. This does not
 change the online installer's Go-based FIPS transport profile.
 
-For local release helper use, select Go 1.27.2 on PATH, then:
+For local release helper use, select Go 1.27.5 on PATH, then:
 
 ```sh
 export GODEBUG=fips140=on
@@ -49,103 +92,69 @@ strong chain and rejects 1024-bit RSA at the leaf, intermediate and root before
 HTTP. The test uses only temporary trust and synthetic tokens. It neither changes
 the OS trust store nor connects to a real authenticated service.
 
-## Scoped dependency assessment — 2026-10-16
+## Read recovery
+
+The release client makes at most three total GET attempts for recognized
+connection loss, timeouts and HTTP 500/502/503/504. Each metadata
+attempt is limited to 30 seconds; buffered release-asset and Actions ZIP reads
+are limited to 120 seconds. Existing jitter adds at most six seconds overall.
+A failed response is discarded before retrying. Authentication, authorization,
+certificate errors, missing resources, rate limits and malformed successful
+responses fail closed. HTTP status remains authoritative for resource absence;
+error prose cannot authorize publication.
+
+Leave `GH_DEBUG` unset for normal release automation. With `GH_DEBUG=api`, the
+CLI can include a sanitized `Authorization` request header in stderr. The
+conservative authorization-diagnostic veto can then prevent a retry even for
+HTTP 503. Keep that veto intact; API debug traces are for diagnosis, not normal
+automated read recovery.
+
+POST, PATCH and PUT writes are never replayed. An upload POST may be retried once
+only after an explicit HTTP 500/502/503/504 and a complete exact-release inventory
+proves that asset absent; timeouts and other outcomes never authorize a retry.
+Any matching asset still needs exact identity and byte verification. See the
+[release workflow upload-recovery rule](release-workflow.md#stable-promotion).
+
+Large streamed downloads retain their separate 900-second limit, expected
+size/hash, cumulative byte budget and free-space floor. Recognized transient GET
+connection or server failures may retry the whole asset up to three times;
+transfer timeouts remain terminal. Discarded bytes stay charged to the same
+budget. Recovery does not relax source, manifest, signature, provenance or
+payload validation.
+
+## Scoped dependency assessment for 2.103.0 — 2026-10-22
 
 This covers `gh api`, `gh repo view`, `gh workflow run`, `gh run list` and
-`gh release upload` in the checked-in release helpers. It does not claim that
-all CLI commands or dependencies are free of advisories. Binary scanning reports
-13 records: twelve first published on 2026-10-08, and an older legacy OpenPGP
-record. Eleven recent records are noncritical and remain open for the next
-runtime/dependency update, before the 60-day deadline on 2026-12-07.
+`gh release upload` in the checked-in release helpers. The four official CLI
+artifacts report Go 1.27.3, including the certificate distrust fix for
+[GO-2026-6809](https://pkg.go.dev/vuln/GO-2026-6809). This does not mean all CLI
+commands or dependencies are free of advisories.
 
-[GO-2026-6612](https://pkg.go.dev/vuln/GO-2026-6612) is critical but requires an
-HTTP/2 server. These commands use outbound clients and do not start that server:
-[client factory](https://github.com/cli/cli/blob/fc4b137cdef0a6bd28fd461b7cf9c84a5812a8cd/api/http_client.go),
-[API request loop](https://github.com/cli/cli/blob/fc4b137cdef0a6bd28fd461b7cf9c84a5812a8cd/pkg/cmd/api/api.go),
-[release upload](https://github.com/cli/cli/blob/fc4b137cdef0a6bd28fd461b7cf9c84a5812a8cd/pkg/cmd/release/shared/upload.go).
-[GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932) concerns unmaintained OpenPGP;
-the exact source's `go list -deps ./cmd/gh` includes no OpenPGP package. Its
-module-only wildcard result does not establish a linked or used vulnerable path.
+Binary scanning still reports one upstream finding:
+[GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932), concerning unmaintained
+`golang.org/x/crypto/openpgp`, with no fixed version. An import scan of the exact
+upstream source found no direct OpenPGP imports. Its inspected
+`go list -deps ./cmd/gh` graph contains 1,107 packages and no OpenPGP package;
+source-mode `govulncheck` 1.8.0 with Go 1.27.3 on Linux and Darwin, each on
+AMD64 and ARM64, reports no reachable or imported package vulnerabilities and
+one module-only record. The scanned `go.mod` and `go.sum` match the exact
+upstream commit. The wildcard binary report
+therefore does not establish a linked or reachable OpenPGP path in that source
+graph. The binary scanner result is still recorded, not reported as a clean
+binary scan. See the
+[tracked assessment](https://github.com/victron-venus/venus-os-ci-toolkit/issues/245).
+Existing FIPS transport requirements, checksum validation and synthetic TLS-chain tests remain mandatory.
 
-Reassess after an upstream release, a command change or a new advisory. This
-scoped assessment supports no known applicable critical or overdue vulnerability
-on the stated date; it is not an indefinite exception or a blanket clean scan.
+Reassess after an upstream release, a command change or a new advisory. This is
+a scoped assessment of the stated binaries and release operations, not an
+indefinite exception or a blanket clean scan.
 
-## Release read recovery and rerun validation
+## 2.106.0 pin verification — 2026-11-28
 
-The legacy release publisher carries two scoped shared-toolkit backports:
-[bounded GET recovery](https://github.com/victron-venus/venus-os-ci-toolkit/commit/f6b7d4dfbe44158663d6d3da8c3092932d59253a)
-and [current-attempt validation](https://github.com/victron-venus/venus-os-ci-toolkit/commit/ae0b6f54b19256c1495c821fb70145eaab6be04e).
-Recognized transport failures and HTTP 500/502/503/504 responses can retry a whole
-GET with at most three total attempts (the initial request and up to two
-retries). Metadata attempts are limited to 30 seconds; buffered
-asset and Actions ZIP attempts to 120 seconds, with at most six seconds total
-jitter. Failed response bytes are released before waiting or allocating the next
-capture. Authentication and authorization, certificate, missing-resource and
-rate-limit errors remain terminal. Publication writes
-remain single attempts; streamed downloads retain their existing contract.
-
-For reruns, the existing `validate_run` release gate reads the exact attempt's
-start time and rejects successful jobs or steps copied from an earlier attempt.
-Both candidate publication and RC promotion pass through this gate. First-attempt
-compatibility is retained. This is a partial backport: the legacy API, release
-policy revision, workflows, versions and source/Simulator release requirements
-are unchanged. No version-ledger or final-build migration is included.
-
-The required **Release tooling contracts** job discovers every `test_*.py` in
-`.github/release-tests`; **Core and iOS tests** repeats them through `scripts/ci.sh`.
-The focused `test_release_read_safety.py` exercises complete-response recovery,
-denial handling, failed-capture release, rejected write methods on the attempt
-route, actual attempt timestamps and the legacy gate.
-`test_release_response_framing.py` covers partial headers and status-shaped
-payload text. Keep both files and the existing release-contract suite:
-`test_writes_are_not_replayed` in `test_release_control.py` protects
-single-attempt write behavior.
-Run these contracts without building Swift or starting a Simulator:
-
-```sh
-python3 -m unittest discover -s .github/release-tests -p 'test_*.py' -v
-```
-
-Keep the focused tests when regenerating release tooling. An older generator
-can overwrite these backports, but the retained gate and recovery regressions
-must fail until both fixes are reapplied. Do not replace this legacy engine with
-a newer whole file without reviewing its other dependencies and release policy.
-After a terminal infrastructure failure, inspect existing tags, assets and active
-runs before retrying. Where the existing policy allows a retry before publication,
-use **Re-run all jobs** at the unchanged source; an earlier attempt's successful
-validation does not qualify a later attempt.
-
-## CLI archive download recovery
-
-The unauthenticated CLI archive downloader carries a focused backport from
-[toolkit commit `92a333986c8eb0546fb245207c8bbd945fca41f6`](https://github.com/victron-venus/venus-os-ci-toolkit/commit/92a333986c8eb0546fb245207c8bbd945fca41f6)
-([PR #406](https://github.com/victron-venus/venus-os-ci-toolkit/pull/406)). Its downloader
-and formatted regression tests are copied from that commit with only the two
-runtime-version strings in each file changed from Go 1.27.3 to this project's
-qualified Go 1.27.2. The installed file SHA-256 values are:
-
-- `scripts/download_release_gh.go`: `627b71bd6044ac497b3e7d580616c6f4a43f7c5e96f482c323962674b4fe98b3`
-- `scripts/download_release_gh_test.go`: `3c5c213ce73709cf2da20c459c850641e67b7e4e67ef609ae56791b753500538`
-
-The downloader makes at most three GET attempts for HTTP 429, 500, 502, 503 or
-504. All attempts, response reads and waits share one 60-second absolute HTTP
-deadline. It closes each failed response before waiting one second, then two
-seconds. A valid `Retry-After` can require a longer wait; malformed values or a
-wait that cannot fit the remaining deadline stop the download. HTTP 429 recovery
-applies only to this unauthenticated archive GET, not to the release API client's
-rate-limit policy described above.
-
-Transport and TLS errors, other HTTP statuses including 404, response-body read
-errors and oversized responses remain terminal. The 180-second outer Go process
-limit, 32 MiB archive cap, HTTPS/redirect rules, FIPS profile, exclusive output,
-archive and executable checksums and CLI version checks are unchanged. Publication
-writes are never retried by this helper.
-
-The existing **Core and iOS tests** job runs all 14 downloader regressions using
-Go 1.27.2 with FIPS enabled before the native build. This is a targeted backport;
-`.release-policy.json` retains generator baseline
-`755c2e66fb1e79fc67d9e4c85ecffcc046b967db`, and GitHub CLI remains 2.102.0.
-Keep this canonical provenance and the regression invocation when later rendering
-from the toolkit. Full generator or CLI upgrades require review of their complete
-diff; this change does not claim either upgrade.
+The 2.106.0 pin was verified without a new scoped `govulncheck` run: all four
+official artifacts match the archive and executable SHA-256 values in
+`.github/gh/release.json`, `go version -m` reports `go1.27.5` and module
+`v2.106.0` for each, and the binaries import `golang.org/x/net` 0.62.0, which
+closes CVE-2026-78661. The 2026-10-22 assessment above remains the record for
+2.103.0 and is not a claim about 2.106.0; reassess the scoped dependency graph
+for the current pin before treating its OpenPGP conclusion as current.

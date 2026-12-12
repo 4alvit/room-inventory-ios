@@ -10,10 +10,11 @@ import unittest
 import weakref
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 SPEC = importlib.util.spec_from_file_location(
-    "release_control_backport", Path(__file__).resolve().parents[2] / "scripts/release_control.py"
+    "release_control_backport",
+    Path(__file__).resolve().parents[2] / "scripts/release_control.py",
 )
 rc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rc)
@@ -21,12 +22,40 @@ REPO = "example/project"
 SHA = "a" * 40
 
 
-def http_response(status=0, stdout=b"{}", error_format="gh: API failed (HTTP {status})"):
+def run_result(result):
+    """Adapt a completed-process fixture to the supervised runner's result."""
+    if isinstance(result, subprocess.CompletedProcess):
+        return rc.ProcessResult(
+            tuple(result.args), result.returncode, result.stdout, result.stderr
+        )
+    return result
+
+
+def patch_run(**kwargs):
+    """Stub the supervised runner while keeping the completed-process fixtures."""
+    side_effect = kwargs.get("side_effect")
+    if callable(side_effect):
+
+        def wrapped(*call_args, **call_kwargs):
+            return run_result(side_effect(*call_args, **call_kwargs))
+
+        kwargs["side_effect"] = wrapped
+    elif isinstance(side_effect, list):
+        kwargs["side_effect"] = [run_result(item) for item in side_effect]
+    if "return_value" in kwargs:
+        kwargs["return_value"] = run_result(kwargs["return_value"])
+    return patch.object(rc, "run_process", **kwargs)
+
+
+def http_response(
+    status=0, stdout=b"{}", error_format="gh: API failed (HTTP {status})"
+):
     """Return a complete gh --include fixture independent of retry support."""
     return subprocess.CompletedProcess(
         [],
         bool(status),
-        f"HTTP/2.0 {status or 200} Test\nContent-Type: application/json\r\n\r\n".encode() + stdout,
+        f"HTTP/2.0 {status or 200} Test\nContent-Type: application/json\r\n\r\n".encode()
+        + stdout,
         error_format.format(status=status).encode() if status else b"",
     )
 
@@ -35,7 +64,9 @@ class WholeReadRecoveryTests(unittest.TestCase):
     """Bounded complete reads recover only from recognized transport failures."""
 
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"RELEASE_REQUIRE_WORKFLOW_SCOPE": ""}))
+        self.enterContext(
+            patch.dict(os.environ, {"RELEASE_REQUIRE_WORKFLOW_SCOPE": ""})
+        )
         self.gh = rc.GitHub(REPO)
 
     @staticmethod
@@ -48,7 +79,9 @@ class WholeReadRecoveryTests(unittest.TestCase):
 
             def assert_released(*_args):
                 gc.collect()
-                self.assertTrue(previous[0]() is None, "failed stdout is still retained")
+                self.assertTrue(
+                    previous[0]() is None, "failed stdout is still retained"
+                )
 
             def capture(*_args, **_kwargs):
                 if previous:
@@ -62,7 +95,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
                 return failed
 
             with (
-                patch.object(rc.subprocess, "run", side_effect=capture) as run,
+                patch_run(side_effect=capture) as run,
                 patch.object(rc.time, "sleep", side_effect=assert_released) as sleep,
             ):
                 self.assertEqual(self.gh.binary(path), b"COMPLETE")
@@ -91,16 +124,19 @@ class WholeReadRecoveryTests(unittest.TestCase):
         ):
             with (
                 self.subTest(message=message),
-                patch.object(
-                    rc.subprocess,
-                    "run",
-                    side_effect=[self.failed(message), http_response(stdout=b'{"id":7}')],
+                patch_run(
+                    side_effect=[
+                        self.failed(message),
+                        http_response(stdout=b'{"id":7}'),
+                    ],
                 ) as run,
                 patch.object(rc.time, "sleep"),
             ):
                 self.assertEqual(self.gh.api("releases/7"), {"id": 7})
                 self.assertEqual(run.call_count, 2)
-                self.assertTrue(all(x.kwargs["timeout"] == 30 for x in run.call_args_list))
+                self.assertTrue(
+                    all(x.kwargs["timeout"] == 30 for x in run.call_args_list)
+                )
 
     def test_whole_asset_and_zip_retry_discard_failed_binary_prefix(self):
         partial = self.failed(stdout=http_response(stdout=b"PARTIAL").stdout)
@@ -108,14 +144,14 @@ class WholeReadRecoveryTests(unittest.TestCase):
         for path in ("releases/assets/7", "actions/artifacts/7/zip"):
             with (
                 self.subTest(path=path),
-                patch.object(
-                    rc.subprocess, "run", side_effect=[partial, http_response(stdout=payload)]
-                ) as run,
+                patch_run(side_effect=[partial, http_response(stdout=payload)]) as run,
                 patch.object(rc.time, "sleep"),
             ):
                 self.assertEqual(self.gh.binary(path), payload)
                 self.assertEqual(run.call_count, 2)
-                self.assertTrue(all(x.kwargs["timeout"] == 120 for x in run.call_args_list))
+                self.assertTrue(
+                    all(x.kwargs["timeout"] == 120 for x in run.call_args_list)
+                )
                 self.assertEqual(run.call_args_list[0], run.call_args_list[1])
                 self.assertEqual(
                     "Accept: application/octet-stream" in run.call_args.args[0],
@@ -129,7 +165,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
         ):
             with (
                 self.subTest(expected_calls=expected_calls),
-                patch.object(rc.subprocess, "run", side_effect=replies) as run,
+                patch_run(side_effect=replies) as run,
                 patch.object(rc.time, "sleep"),
             ):
                 self.assertEqual(self.gh.binary("releases/assets/7"), b"")
@@ -137,9 +173,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
 
     def test_repeated_asset_timeouts_are_bounded(self):
         with (
-            patch.object(
-                rc.subprocess,
-                "run",
+            patch_run(
                 side_effect=subprocess.TimeoutExpired(["gh"], 120, output=b"partial"),
             ) as run,
             patch.object(rc.time, "sleep") as sleep,
@@ -154,9 +188,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
         for status in (500, 502, 503, 504):
             with (
                 self.subTest(status=status),
-                patch.object(
-                    rc.subprocess,
-                    "run",
+                patch_run(
                     side_effect=[http_response(status), http_response(stdout=b"good")],
                 ) as run,
                 patch.object(rc.time, "sleep"),
@@ -166,7 +198,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
         for status in (400, 401, 403, 404, 409, 422, 429, 501):
             with (
                 self.subTest(status=status),
-                patch.object(rc.subprocess, "run", return_value=http_response(status)) as run,
+                patch_run(return_value=http_response(status)) as run,
             ):
                 with self.assertRaises(rc.GitHubError):
                     self.gh.binary("releases/assets/7")
@@ -209,7 +241,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
             ):
                 with (
                     self.subTest(message=message, result=type(result).__name__),
-                    patch.object(rc.subprocess, "run", side_effect=[result]) as run,
+                    patch_run(side_effect=[result]) as run,
                 ):
                     with self.assertRaises(rc.GitHubError):
                         self.gh.api("releases")
@@ -218,7 +250,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
             result = self.failed(stdout=f"HTTP/2.0 {status} Denied\r\n".encode())
             with (
                 self.subTest(status=status),
-                patch.object(rc.subprocess, "run", return_value=result) as run,
+                patch_run(return_value=result) as run,
             ):
                 with self.assertRaises(rc.GitHubError) as error:
                     self.gh.optional("releases/7")
@@ -229,13 +261,13 @@ class WholeReadRecoveryTests(unittest.TestCase):
         for result in (self.failed(code=0), http_response(stdout=b"{broken")):
             with (
                 self.subTest(result=result),
-                patch.object(rc.subprocess, "run", return_value=result) as run,
+                patch_run(return_value=result) as run,
             ):
                 with self.assertRaises(rc.ReleaseError):
                     self.gh.api("releases")
                 run.assert_called_once()
         malformed = http_response(stdout=b"[]\nHTTP/2.0 200 OK\r\n\r\n{broken")
-        with patch.object(rc.subprocess, "run", return_value=malformed) as run:
+        with patch_run(return_value=malformed) as run:
             with self.assertRaises(rc.GitHubError):
                 self.gh.pages("releases")
             run.assert_called_once()
@@ -248,7 +280,7 @@ class WholeReadRecoveryTests(unittest.TestCase):
         ):
             with (
                 self.subTest(result=result),
-                patch.object(rc.subprocess, "run", return_value=result) as run,
+                patch_run(return_value=result) as run,
             ):
                 with self.assertRaises(rc.GitHubError):
                     self.gh.api("releases")
@@ -259,8 +291,8 @@ class WholeReadRecoveryTests(unittest.TestCase):
             stdout=http_response(stdout=b'[{"id":1}]\nHTTP/2.0 200 OK\r\n').stdout
         )
         with (
-            patch.object(
-                rc.subprocess, "run", side_effect=[partial, http_response(stdout=b'[{"id":2}]')]
+            patch_run(
+                side_effect=[partial, http_response(stdout=b'[{"id":2}]')]
             ) as run,
             patch.object(rc.time, "sleep"),
         ):
@@ -302,7 +334,9 @@ class CurrentAttemptFreshnessTests(unittest.TestCase):
         self.gh.api.return_value = self.detail
 
     def check(self, jobs=None):
-        rc.require_current_attempt_jobs(self.gh, 123, SHA, 2, [self.job] if jobs is None else jobs)
+        rc.require_current_attempt_jobs(
+            self.gh, 123, SHA, 2, [self.job] if jobs is None else jobs
+        )
 
     def test_fresh_execution_and_old_run_creation_are_accepted(self):
         self.check()
@@ -312,17 +346,16 @@ class CurrentAttemptFreshnessTests(unittest.TestCase):
         """Exercise API shape validation as well as the execution-time guard."""
         with (
             patch.dict(os.environ, {"RELEASE_REQUIRE_WORKFLOW_SCOPE": ""}),
-            patch.object(
-                rc.subprocess, "run", return_value=http_response(0, rc.json_bytes(self.detail))
+            patch_run(
+                return_value=http_response(0, rc.json_bytes(self.detail))
             ) as command,
         ):
             gh = rc.GitHub(REPO)
             rc.require_current_attempt_jobs(gh, 123, SHA, 2, [self.job])
         command.assert_called_once()
         self.assertEqual(
-            command.call_args.args[0],
+            command.call_args.args[0][1:],
             [
-                "gh",
                 "api",
                 "--hostname",
                 "github.com",
@@ -340,11 +373,15 @@ class CurrentAttemptFreshnessTests(unittest.TestCase):
         self.check()
 
     def test_first_attempt_preserves_historical_missing_clock_contract(self):
-        rc.require_current_attempt_jobs(self.gh, 123, SHA, 1, [{"conclusion": "success"}])
+        rc.require_current_attempt_jobs(
+            self.gh, 123, SHA, 1, [{"conclusion": "success"}]
+        )
         self.gh.api.assert_not_called()
 
     def test_cloned_success_rejected_even_with_new_attempt_number(self):
-        self.job.update(started_at="2026-11-03T01:01:00Z", completed_at="2026-11-03T01:05:00Z")
+        self.job.update(
+            started_at="2026-11-03T01:01:00Z", completed_at="2026-11-03T01:05:00Z"
+        )
         with self.assertRaisesRegex(rc.ReleaseError, "predates"):
             self.check()
 
@@ -373,7 +410,10 @@ class CurrentAttemptFreshnessTests(unittest.TestCase):
             ("run_attempt", 1),
             ("path", "wrong.yml"),
         ]:
-            with self.subTest(key=key), self.assertRaisesRegex(rc.ReleaseError, "identity"):
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(rc.ReleaseError, "identity"),
+            ):
                 self.gh.api.return_value = self.detail | {key: value}
                 self.check()
 
@@ -381,19 +421,30 @@ class CurrentAttemptFreshnessTests(unittest.TestCase):
         for bad in [None, [], "invalid", 2, True]:
             with (
                 self.subTest(value=bad),
-                self.assertRaisesRegex(rc.ReleaseError, "Malformed release attempt metadata"),
+                self.assertRaisesRegex(
+                    rc.ReleaseError, "Malformed release attempt metadata"
+                ),
             ):
                 self.gh.api.return_value = bad
                 self.check()
 
     def test_successful_job_needs_executed_success_step(self):
         self.job["steps"] = [{"status": "completed", "conclusion": "skipped"}]
-        with self.assertRaisesRegex(rc.ReleaseError, "lacks successful execution steps"):
+        with self.assertRaisesRegex(
+            rc.ReleaseError, "lacks successful execution steps"
+        ):
             self.check()
 
     def test_wrong_successful_job_identity_is_rejected(self):
-        for key, value in [("head_sha", "b" * 40), ("run_attempt", 1), ("head_sha", None)]:
-            with self.subTest(key=key), self.assertRaisesRegex(rc.ReleaseError, "differs"):
+        for key, value in [
+            ("head_sha", "b" * 40),
+            ("run_attempt", 1),
+            ("head_sha", None),
+        ]:
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(rc.ReleaseError, "differs"),
+            ):
                 self.check([self.job | {key: value}])
 
     def test_missing_naive_invalid_and_non_string_timestamps_are_rejected(self):
@@ -419,9 +470,13 @@ class CurrentAttemptFreshnessTests(unittest.TestCase):
                     self.assertRaises(rc.ReleaseError),
                 ):
                     detail, job = deepcopy(self.detail), deepcopy(self.job)
-                    (detail if target == "detail" else job if target == "job" else job["steps"][0])[
-                        key
-                    ] = bad
+                    (
+                        detail
+                        if target == "detail"
+                        else job
+                        if target == "job"
+                        else job["steps"][0]
+                    )[key] = bad
                     self.gh.api.return_value = detail
                     self.check([job])
         self.gh.api.return_value = self.detail
@@ -479,7 +534,7 @@ class AttemptRouteTests(unittest.TestCase):
         for path, method, body in cases:
             with (
                 self.subTest(path=path, method=method),
-                patch.object(rc.subprocess, "run") as command,
+                patch_run() as command,
             ):
                 with self.assertRaises(rc.ReleaseError):
                     gh.request(path, method, body)
@@ -536,9 +591,19 @@ class GateIntegrationTests(unittest.TestCase):
         # This legacy publisher implements its actual release gate in validate_run.
         with self.assertRaisesRegex(rc.ReleaseError, "predates"):
             rc.validate_run(gh, run, {"default_branch": "main"}, SHA, 2, completed=True)
-        gh.pages.assert_called_once_with("actions/runs/123/attempts/2/jobs", "jobs")
-        validation.update(started_at=gate["started_at"], completed_at=gate["completed_at"])
+        gh.pages.assert_has_calls(
+            [
+                call("actions/runs/123/attempts/2/jobs", "jobs"),
+                call("actions/runs/123/attempts/1/jobs", "jobs"),
+            ]
+        )
+        self.assertEqual(gh.pages.call_count, 2)
+        validation.update(
+            started_at=gate["started_at"], completed_at=gate["completed_at"]
+        )
+        gh.pages.reset_mock()
         rc.validate_run(gh, run, {"default_branch": "main"}, SHA, 2, completed=True)
+        gh.pages.assert_called_once_with("actions/runs/123/attempts/2/jobs", "jobs")
 
 
 if __name__ == "__main__":

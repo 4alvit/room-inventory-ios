@@ -36,14 +36,11 @@ permissions:
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
+  queue: max
 jobs:
   scope:
     name: Change scope
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
-      (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.scope.outputs.run }}
@@ -60,8 +57,8 @@ jobs:
       - id: scope
         name: Classify documentation and build inputs
         env:
-          DOCUMENTATION_PATHS: '[]'
-          REQUIRED_PATHS: '[]'
+          DOCUMENTATION_PATHS: '["Core/README.md"]'
+          REQUIRED_PATHS: '["CHANGELOG.md"]'
           FORCE_FULL: 'true'
         run: |
           args=()
@@ -70,11 +67,7 @@ jobs:
   prepare:
     needs: scope
     if: ${{ needs.scope.outputs.run == 'true' }}
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
-      (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     outputs:
       channel: ${{ steps.metadata.outputs.channel }}
@@ -90,9 +83,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: 1.27.2
+          go-version: 1.27.5
           cache: false
       - name: Install the qualified GitHub CLI
         env:
@@ -175,11 +171,7 @@ jobs:
       - checks
       - build
     if: ${{ always() && needs.prepare.result != 'skipped' && needs.prepare.outputs.channel != 'stable' }}
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
-      (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -203,15 +195,8 @@ jobs:
     needs:
       - prepare
       - gate
-    if: >-
-      ${{ !cancelled() && needs.gate.result == 'success' && needs.prepare.outputs.build ==
-      'true' && needs.prepare.outputs.channel != 'stable' && vars.RELEASE_CHANNELS_ENABLED ==
-      'true' }}
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
-      (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.prepare.outputs.build == 'true' && needs.prepare.outputs.channel != 'stable' && vars.RELEASE_CHANNELS_ENABLED == 'true' }}
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     permissions:
       contents: write
@@ -224,9 +209,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: 1.27.2
+          go-version: 1.27.5
           cache: false
       - name: Install the qualified GitHub CLI
         env:
@@ -248,12 +236,10 @@ jobs:
         id: publication
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: >-
-          python3 scripts/release_control.py candidate --repo "$GITHUB_REPOSITORY" --channel
-          "$CHANNEL" --version "$VERSION" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
-          --run-attempt "$GITHUB_RUN_ATTEMPT" --assets .release-assets
+        run: python3 scripts/release_control.py candidate --repo "$GITHUB_REPOSITORY" --channel "$CHANNEL" --version "$VERSION" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --assets .release-assets
       - name: Store immutable promotion evidence
         if: ${{ steps.publication.outputs.status != 'superseded' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -266,11 +252,7 @@ jobs:
   stable:
     needs: prepare
     if: ${{ needs.prepare.outputs.channel == 'stable' }}
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
-      (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     environment: release
     permissions:
@@ -284,9 +266,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: 1.27.2
+          go-version: 1.27.5
           cache: false
       - name: Install the qualified GitHub CLI
         env:
@@ -301,5 +286,6 @@ jobs:
       - name: Promote RC bytes after approval
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           RC_TAG: ${{ inputs.rc_tag }}
         run: python3 scripts/release_control.py promote --repo "$GITHUB_REPOSITORY" --rc "$RC_TAG" --run-id "$GITHUB_RUN_ID"

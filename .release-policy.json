@@ -3,17 +3,28 @@
   "mode": "release",
   "visibility": "public",
   "default_branch": "main",
-  "validation_workflows": ["ci.yml", "codeql.yml"],
+  "validation_workflows": [
+    "ci.yml",
+    "codeql.yml"
+  ],
   "single_entry_ci": true,
-  "local_checks": ["bash scripts/ci.sh"],
+  "local_checks": [
+    "bash scripts/ci.sh"
+  ],
   "artifact_pattern": "release-assets*",
   "version_file": "VERSION",
   "release_notes": "CHANGELOG.md",
-  "toolkit_revision": "755c2e66fb1e79fc67d9e4c85ecffcc046b967db",
+  "toolkit_revision": "404d6d2dbf5976768f2d0442f2d8104110af0062",
   "change_scope": {
-    "documentation_paths": ["Core/README.md"],
-    "required_paths": ["CHANGELOG.md"],
-    "always_validate_workflows": ["codeql.yml"]
+    "documentation_paths": [
+      "Core/README.md"
+    ],
+    "required_paths": [
+      "CHANGELOG.md"
+    ],
+    "always_validate_workflows": [
+      "codeql.yml"
+    ]
   },
   "notes": [
     "GitHub artifacts contain source and an unsigned iOS Simulator preview. They are not device-installable IPAs, App Store releases, insurance appraisals, or evidence of real purchases.",

@@ -5,7 +5,8 @@
   "default_branch": "main",
   "validation_workflows": [
     "ci.yml",
-    "codeql.yml"
+    "codeql.yml",
+    "workflow-syntax.yml"
   ],
   "single_entry_ci": true,
   "local_checks": [

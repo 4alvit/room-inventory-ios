@@ -58,6 +58,7 @@ python3 scripts/release.py status
 Callable validation workflows:
 - `.github/workflows/ci.yml`
 - `.github/workflows/codeql.yml`
+- `.github/workflows/workflow-syntax.yml`
 
 This repository's generated release pipeline omits `concurrency.queue`. It still
 never cancels a running publication (`cancel-in-progress: false`), but it keeps the

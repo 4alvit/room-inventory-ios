@@ -55,25 +55,67 @@ private final class OCRFixture {
     var pointRounding = 0.0
     var reverseNormalizedX = false
     var currentFrame: CGRect { liveFrameOverride ?? frame.offsetBy(dx: endpointOffset, dy: 0) }
-    var dragged = false
-    var failSelected = false
     var snapshotError = false
     var snapshotSwitchCount = 1
     var selectedInitially = false
     let frame = CGRect(x: 309, y: 352, width: 61, height: 28)
+
+    // Activation, retry-gate and canary knobs. The defaults reproduce the
+    // behaviour every pre-existing case was written against: one activation
+    // selects immediately.
+    var activationsToSelect = 1
+    var activationCount = 0
+    var snapshotsPerActivation: [Int: Int] = [:]
+    var expiredActivations: Set<Int> = []
+    var canaryScrolls = 0
+    var canaryMoves = true
+    var regionChanged = false
+    var regionUnavailable = false
+    var expireEachIgnoredActivation = false
+    var snapshotShiftAfterActivation: CGFloat = 0
+    var valueWhenIgnored: String?
+    var failSelected = false
+
+    var selected: Bool { selectedInitially || activationCount >= activationsToSelect }
+    var canaryShift: CGFloat { canaryScrolls == 1 && canaryMoves ? 80 : 0 }
+
     func event(_ value: String) { events.append(value); onEvent?(value) }
+
     func snapshot() throws -> any OCRFixtureSnapshot {
-        event(dragged ? "selected-snapshot" : "snapshot")
+        event(selected ? "selected-snapshot" : "snapshot")
         if snapshotError { throw OCRFixtureFailure.native }
-        if dragged && failSelected { now += 10 }
-        let value = dragged || selectedInitially ? "1" : "0"
+        if activationCount > 0 {
+            if failSelected { now += 10 }
+            let seen = snapshotsPerActivation[activationCount, default: 0] + 1
+            snapshotsPerActivation[activationCount] = seen
+            if expireEachIgnoredActivation, !selected, seen >= 2,
+               !expiredActivations.contains(activationCount) {
+                expiredActivations.insert(activationCount)
+                now += 10
+            }
+        }
+        let value = selected ? "1" : (activationCount > 0 ? (valueWhenIgnored ?? "0") : "0")
+        let shift = canaryShift + (activationCount > 0 ? snapshotShiftAfterActivation : 0)
+        let switchFrame = frame.offsetBy(dx: 0, dy: -shift)
         let targets = (0..<snapshotSwitchCount).map { _ in
-            OCRSnapshot(elementType: .switch, identifier: "ocr.select.model", value: value, frame: frame)
+            OCRSnapshot(elementType: .switch, identifier: "ocr.select.model", value: value, frame: switchFrame)
         }
         let form = OCRSnapshot(elementType: .collectionView, frame: CGRect(x: 0, y: 100, width: 402, height: 700), children: targets)
         let nav = OCRSnapshot(elementType: .navigationBar, identifier: "Review recognized text", frame: CGRect(x: 0, y: 0, width: 402, height: 90))
         return OCRSnapshot(children: [nav, form])
     }
+}
+/// Stub of the production pixel capture: no screenshot and no event, with the
+/// comparison outcome as a knob so the gate can be driven both ways.
+@MainActor
+private struct RecoveryOCRSwitchRegion {
+    var identical = true
+    static func capture(frame: CGRect) -> RecoveryOCRSwitchRegion? {
+        let f = OCRFixture.current!
+        guard !f.regionUnavailable else { return nil }
+        return RecoveryOCRSwitchRegion(identical: !f.regionChanged)
+    }
+    func isIdentical(to other: RecoveryOCRSwitchRegion) -> Bool { identical && other.identical }
 }
 @MainActor
 private final class OCRFixtureElement {
@@ -114,7 +156,15 @@ private final class OCRFixtureCoordinate {
                        y: f.currentFrame.minY + f.currentFrame.height * normalized.dy + offset.dy)
     }
     func press(forDuration: Double, thenDragTo other: OCRFixtureCoordinate, withVelocity: Velocity, thenHoldForDuration: Double) {
-        f.event("drag:\(identity):\(other.identity)"); f.dragged = true
+        f.event("drag:\(identity):\(other.identity)")
+        let activation = abs(offset.dx - 15.25) < 0.0001 && abs(other.offset.dx - 45.75) < 0.0001
+        if activation {
+            f.activationCount += 1
+        } else if offset.dy == -60, other.offset.dy == -140 {
+            f.canaryScrolls = 1
+        } else if offset.dy == -140, other.offset.dy == -60 {
+            f.canaryScrolls = 2
+        }
     }
 }
 @MainActor
@@ -164,11 +214,19 @@ private struct RecoveryOCRReadinessWindow {
 @MainActor
 private struct RecoveryOCRSelectionWindow {
     typealias Observation = OCRNativeSelectionWindow.Observation
+    typealias RetryAdmission = OCRNativeSelectionWindow.RetryAdmission
     let actual: OCRNativeSelectionWindow
     init() { let f = OCRFixture.current!; actual = .init(clock: { f.now }) }
     func remaining() throws -> TimeInterval { try actual.remaining() }
-    func observe<T>(identifier: String, snapshot: () throws -> T, children: (T) -> [T], isSwitch: (T) -> Bool, identifierOf: (T) -> String, value: (T) -> String?) throws -> Observation {
-        try actual.observe(identifier: identifier, snapshot: snapshot, children: children, isSwitch: isSwitch, identifierOf: identifierOf, value: value)
+    func observe<T>(identifier: String, snapshot: () throws -> T, children: (T) -> [T], isSwitch: (T) -> Bool,
+                    identifierOf: (T) -> String, value: (T) -> String?, frame: (T) -> CGRect) throws -> Observation {
+        try actual.observe(identifier: identifier, snapshot: snapshot, children: children,
+                           isSwitch: isSwitch, identifierOf: identifierOf, value: value, frame: frame)
+    }
+    static func retryAdmission(observation: Observation?, admittedFrame: CGRect,
+                               regionAvailable: Bool, regionUnchanged: Bool) -> RetryAdmission {
+        OCRNativeSelectionWindow.retryAdmission(observation: observation, admittedFrame: admittedFrame,
+                                                regionAvailable: regionAvailable, regionUnchanged: regionUnchanged)
     }
 }
 @MainActor
@@ -198,14 +256,14 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
     }
     @MainActor func testActualOCRExactIdentifierExcludesLabelValueAndPlaceholderAliases() throws {
         let f = fixture(); f.liveIDs = [1,2]; f.attributes[2] = .init(identifier: "other", alias: "ocr.select.model")
-        try OCRBody(f).run(); XCTAssertTrue(f.dragged)
+        try OCRBody(f).run(); XCTAssertEqual(f.activationCount, 1)
         XCTAssertFalse(f.events.contains("hit:2"))
     }
     @MainActor func testActualOCRMissingOrDuplicateLiveTargetNeverGestures() {
         for ids in [[], [1,2]] {
             let f = fixture(); f.liveIDs = ids; f.attributes[2] = .init(identifier: "ocr.select.model")
             if ids.isEmpty { f.onEvent = { if $0 == "bind" { f.now = 10 } } }
-            XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+            XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
             XCTAssertFalse(f.events.contains { $0.hasPrefix("coordinate:") })
         }
     }
@@ -231,7 +289,7 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
         for stage in ordered {
             for elapsed in [10.0, 10.001] {
                 let f = fixture(); f.onEvent = { if $0 == stage { f.now = elapsed } }
-                XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+                XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
                 XCTAssertEqual(f.events.last, stage)
             }
         }
@@ -253,55 +311,55 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
         f.onEvent = { event in
             if event.hasPrefix("hit:") { hits += 1; f.hittable = hits > 1; f.now = hits == 1 ? 9 : 10 }
         }
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
         XCTAssertFalse(f.events.contains { $0.hasPrefix("coordinate:") })
     }
     @MainActor func testActualOCRGeometryEvidenceConsumesOriginalReadinessBudget() {
         let f = fixture(); f.onEvent = { if $0 == "geometry-evidence" { f.now = 10 } }
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
         XCTAssertFalse(f.events.contains { $0.hasPrefix("coordinate:") })
     }
     @MainActor func testActualOCRChangedEndpointsNeverGesture() {
         let f = fixture(); f.endpointOffset = 1
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testActualOCRSnapshotErrorStopsBeforeBinding() {
         let f = fixture(); f.snapshotError = true
         XCTAssertThrowsError(try OCRBody(f).run()) { XCTAssertTrue(String(describing: $0).contains("native")) }
-        XCTAssertFalse(f.events.contains("bind")); XCTAssertFalse(f.dragged)
+        XCTAssertFalse(f.events.contains("bind")); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testActualOCRDuplicateSnapshotStopsBeforeLiveQuery() {
         let f = fixture(); f.snapshotSwitchCount = 2
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.events.contains("bind")); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.events.contains("bind")); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testActualOCRSuccessfulDragStillRequiresTimelySelectedState() {
         let f = fixture(); f.failSelected = true
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertTrue(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 1)
         XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }.count, 1)
     }
     @MainActor func testFreshFrameRejectsWidthTranslationWithSameOldStartPoint() {
         let f = fixture(); f.liveFrameOverride = CGRect(x: 307, y: 352, width: 69, height: 28)
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testFreshFrameRejectsHeightWithSameOldEndpoints() {
         let f = fixture(); f.liveFrameOverride = CGRect(x: 309, y: 348, width: 61, height: 36)
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testChangedActualOriginIsRejected() {
         let f = fixture(); f.wrongOwner = true
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testWrongNormalizedProducerArgumentIsRejected() {
         let f = fixture(); f.producedNormalizedOffset = 0.1
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testActualOriginRoundingDiscrepancyIsRejected() {
         let f = fixture(); f.pointRounding = 0.25
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testActualOriginRotationDiscrepancyIsRejected() {
         let f = fixture(); f.reverseNormalizedX = true
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
     @MainActor func testBothLiveObservationCostsStillConsumeOriginalTenSeconds() {
         let f = fixture()
@@ -309,7 +367,7 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
             if event == "bind" { f.now += 2 }
             if event.hasPrefix("point:") || event.hasPrefix("frame:") { f.now += 5 }
         }
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertFalse(f.dragged)
+        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
         XCTAssertEqual(f.now, 12)
     }
     @MainActor func testSourceUsesFixedAbsoluteVectorsFromOneOrigin() throws {
@@ -321,4 +379,80 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
         XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }, ["drag:1:1"])
     }
 
+    // MARK: One bounded retry, only when the first activation left no trace
+
+    @MainActor func testDroppedFirstActivationIsRetriedOnceAfterAProvenCanary() throws {
+        let f = fixture()
+        f.activationsToSelect = 2
+        f.expireEachIgnoredActivation = true
+        try OCRBody(f).run()
+        XCTAssertEqual(f.activationCount, 2)
+        XCTAssertEqual(f.canaryScrolls, 2)
+        XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }.count, 4)
+        XCTAssertEqual(f.expiredActivations, [1])
+    }
+    @MainActor func testChangedRegionRefusesTheRetryAndFailsAfterOneActivation() {
+        let f = fixture()
+        f.activationsToSelect = 2
+        f.expireEachIgnoredActivation = true
+        f.regionChanged = true
+        XCTAssertThrowsError(try OCRBody(f).run()) {
+            XCTAssertTrue(String(describing: $0).contains("retry=refused(region changed)"))
+        }
+        XCTAssertEqual(f.activationCount, 1)
+        XCTAssertEqual(f.canaryScrolls, 0)
+    }
+    @MainActor func testChangedSwitchFrameRefusesTheRetry() {
+        let f = fixture()
+        f.activationsToSelect = 2
+        f.expireEachIgnoredActivation = true
+        f.snapshotShiftAfterActivation = 40
+        XCTAssertThrowsError(try OCRBody(f).run()) {
+            XCTAssertTrue(String(describing: $0).contains("retry=refused(switch frame changed)"))
+        }
+        XCTAssertEqual(f.activationCount, 1)
+    }
+    @MainActor func testUnavailableRegionRefusesTheRetry() {
+        let f = fixture()
+        f.activationsToSelect = 2
+        f.expireEachIgnoredActivation = true
+        f.regionUnavailable = true
+        XCTAssertThrowsError(try OCRBody(f).run()) {
+            XCTAssertTrue(String(describing: $0).contains("retry=refused(region unavailable)"))
+        }
+        XCTAssertEqual(f.activationCount, 1)
+    }
+    @MainActor func testAnyNonSelectableValueRefusesTheRetry() {
+        for value in ["", "true", "ON"] {
+            let f = fixture()
+            f.activationsToSelect = 2
+            f.expireEachIgnoredActivation = true
+            f.valueWhenIgnored = value
+            XCTAssertThrowsError(try OCRBody(f).run()) {
+                XCTAssertTrue(String(describing: $0).contains("retry=refused(value left zero)"))
+            }
+            XCTAssertEqual(f.activationCount, 1)
+        }
+    }
+    @MainActor func testCanaryThatDoesNotMoveTheControlCancelsTheRetry() {
+        let f = fixture()
+        f.activationsToSelect = 2
+        f.expireEachIgnoredActivation = true
+        f.canaryMoves = false
+        XCTAssertThrowsError(try OCRBody(f).run()) {
+            XCTAssertTrue(String(describing: $0).contains("input channel not delivering"))
+        }
+        XCTAssertEqual(f.activationCount, 1)
+        XCTAssertEqual(f.canaryScrolls, 2)
+    }
+    @MainActor func testTwoDroppedActivationsFailWithoutAThirdGesture() {
+        let f = fixture()
+        f.activationsToSelect = 3
+        f.expireEachIgnoredActivation = true
+        XCTAssertThrowsError(try OCRBody(f).run()) {
+            XCTAssertTrue(String(describing: $0).contains("after two activations"))
+        }
+        XCTAssertEqual(f.activationCount, 2)
+        XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }.count, 4)
+    }
 }

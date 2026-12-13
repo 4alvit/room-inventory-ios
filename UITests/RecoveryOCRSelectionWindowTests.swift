@@ -5,6 +5,7 @@ final class RecoveryOCRSelectionWindowTests: XCTestCase {
         var isSwitch = false
         var identifier = ""
         var value: String?
+        var frame = CGRect.zero
         var children = [Node]()
     }
 
@@ -15,7 +16,7 @@ final class RecoveryOCRSelectionWindowTests: XCTestCase {
                          children: ((Node) -> [Node])? = nil) throws -> RecoveryOCRSelectionWindow.Observation {
         try window.observe(identifier: target, snapshot: snapshot,
             children: children ?? { $0.children }, isSwitch: { $0.isSwitch },
-            identifierOf: { $0.identifier }, value: { $0.value })
+            identifierOf: { $0.identifier }, value: { $0.value }, frame: { $0.frame })
     }
 
     private var selected: Node { Node(isSwitch: true, identifier: target, value: "1") }
@@ -111,5 +112,52 @@ final class RecoveryOCRSelectionWindowTests: XCTestCase {
             XCTAssertTrue($0 is SnapshotError)
         }
         XCTAssertFalse(traversed)
+    }
+
+    private let admittedFrame = CGRect(x: 309, y: 352, width: 61, height: 28)
+
+    private func unselected(frame: CGRect) -> Node {
+        Node(isSwitch: true, identifier: target, value: "0", frame: frame)
+    }
+
+    func testRetryIsAllowedOnlyForAnUnchangedZeroSwitchWithIdenticalPixels() throws {
+        let window = RecoveryOCRSelectionWindow(clock: { 0 })
+        let state = try observe(window, snapshot: { unselected(frame: admittedFrame) })
+        XCTAssertEqual(RecoveryOCRSelectionWindow.retryAdmission(
+            observation: state, admittedFrame: admittedFrame,
+            regionAvailable: true, regionUnchanged: true), .allowed)
+    }
+
+    func testEveryMissingProofRefusesTheRetry() throws {
+        let window = RecoveryOCRSelectionWindow(clock: { 0 })
+        let zero = try observe(window, snapshot: { unselected(frame: admittedFrame) })
+        XCTAssertEqual(RecoveryOCRSelectionWindow.retryAdmission(
+            observation: zero, admittedFrame: admittedFrame,
+            regionAvailable: true, regionUnchanged: false), .refused("region changed"))
+        XCTAssertEqual(RecoveryOCRSelectionWindow.retryAdmission(
+            observation: zero, admittedFrame: admittedFrame,
+            regionAvailable: false, regionUnchanged: false), .refused("region unavailable"))
+        XCTAssertEqual(RecoveryOCRSelectionWindow.retryAdmission(
+            observation: zero, admittedFrame: admittedFrame.offsetBy(dx: 0, dy: 40),
+            regionAvailable: true, regionUnchanged: true), .refused("switch frame changed"))
+        XCTAssertEqual(RecoveryOCRSelectionWindow.retryAdmission(
+            observation: nil, admittedFrame: admittedFrame,
+            regionAvailable: true, regionUnchanged: true), .refused("no exact target switch"))
+        for value in ["1", "true", "ON", ""] {
+            let other = try observe(window, snapshot: {
+                Node(isSwitch: true, identifier: target, value: value, frame: admittedFrame)
+            })
+            XCTAssertEqual(RecoveryOCRSelectionWindow.retryAdmission(
+                observation: other, admittedFrame: admittedFrame,
+                regionAvailable: true, regionUnchanged: true), .refused("value left zero"))
+        }
+    }
+
+    func testRetryAdmissionNeverInspectsLiveUI() throws {
+        let window = RecoveryOCRSelectionWindow(clock: { 0 })
+        let state = try observe(window, snapshot: { unselected(frame: admittedFrame) })
+        XCTAssertEqual(state.frame, admittedFrame)
+        XCTAssertFalse(state.selected)
+        XCTAssertEqual(state.value, "0")
     }
 }

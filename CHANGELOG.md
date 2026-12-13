@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Permit one bounded second OCR activation only when the first left no trace — the exact switch still reads `0`, its admitted frame is unmoved and its pixels are identical — and only after a reversible scroll canary proves the input channel delivers events; refusal keeps the existing single-activation failure, the canary can cancel a retry but never authorise one, and every outcome is recorded.
+
+- Admit Recovery's `DOCPicker.actionButton` by a freshly re-read frame instead of native hit testing, because `isHittable` raises `Activation point invalid and no suggested hit points based on element frame` for the remote picker instead of answering; an inadmissible frame stays pending, and the single tap lands at the centre of the re-read frame.
+
 - Order the Recovery journey's three test limits so the controller's 1,320-second command cap sits 120 seconds above Xcode's 1,200-second maximum instead of 60 seconds above it; the case's own allowance rises to 1,140 seconds, both above the 920-second journey a slow hosted host produced.
 
 - Complete phase-bounded resource admission before starting a Recovery command's existing execution allowance, preserving cleanup reserves, resource checks and all numeric limits.

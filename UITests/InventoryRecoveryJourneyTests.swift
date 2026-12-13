@@ -496,46 +496,153 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
                 "resolved start=\(startPoint), end=\(endPoint); admitted start=\(dragStart), end=\(dragEnd)",
                 "unchanged drag endpoints inside the verified switch")
         }
+        // Baseline pixels of the admitted switch. A native switch that received
+        // an activation redraws its thumb here; an identical region after the
+        // allowance is evidence that the event never reached the control.
+        let admittedRegion = RecoveryOCRSwitchRegion.capture(frame: frame)
         _ = try window.remaining(stage: .gestureAdmission) // Geometry and evidence cannot authorize a late gesture.
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        let selectionWindow = RecoveryOCRSelectionWindow()
-        var selectionObservation: RecoveryOCRSelectionWindow.Observation?
-        var selectionError: Error?
-        func observeSelection() -> Bool {
-            if selectionObservation?.selected == true || selectionError != nil { return true }
-            do {
-                selectionObservation = try selectionWindow.observe(identifier: "ocr.select.\(id)",
-                    snapshot: { try app.snapshot() }, children: { $0.children },
-                    isSwitch: { $0.elementType == .switch }, identifierOf: { $0.identifier },
-                    value: { $0.value as? String })
-                return selectionObservation?.selected == true
-            } catch {
-                selectionError = error
-                return true
-            }
-        }
         // Probe immediately: XCTest's first predicate poll can spend a second
         // of this allowance before starting an already slow remote query.
-        var selectionResult: XCTWaiter.Result?
-        if !observeSelection() {
-            let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                observeSelection()
-            }, object: nil)
+        func awaitSelection(_ allowance: RecoveryOCRSelectionWindow)
+            -> (RecoveryOCRSelectionWindow.Observation?, Error?, XCTWaiter.Result?) {
+            var observation: RecoveryOCRSelectionWindow.Observation?
+            var failure: Error?
+            func observe() -> Bool {
+                if observation?.selected == true || failure != nil { return true }
+                do {
+                    observation = try allowance.observe(identifier: "ocr.select.\(id)",
+                        snapshot: { try app.snapshot() }, children: { $0.children },
+                        isSwitch: { $0.elementType == .switch }, identifierOf: { $0.identifier },
+                        value: { $0.value as? String }, frame: { $0.frame })
+                    return observation?.selected == true
+                } catch {
+                    failure = error
+                    return true
+                }
+            }
+            var result: XCTWaiter.Result?
+            if !observe() {
+                let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    observe()
+                }, object: nil)
+                do {
+                    result = XCTWaiter.wait(for: [selected], timeout: try allowance.remaining())
+                } catch {
+                    failure = error
+                }
+            }
+            return (observation, failure, result)
+        }
+        func readSwitchOnce() -> (frame: CGRect?, value: String?) {
             do {
-                selectionResult = XCTWaiter.wait(for: [selected], timeout: try selectionWindow.remaining())
+                let observation = try RecoveryOCRSelectionWindow().observe(identifier: "ocr.select.\(id)",
+                    snapshot: { try app.snapshot() }, children: { $0.children },
+                    isSwitch: { $0.elementType == .switch }, identifierOf: { $0.identifier },
+                    value: { $0.value as? String }, frame: { $0.frame })
+                return (observation.matches == 1 ? observation.frame : nil, observation.value)
             } catch {
-                selectionError = error
+                return (nil, nil)
             }
         }
+        let selectionWindow = RecoveryOCRSelectionWindow()
+        let (selectionObservation, selectionError, selectionResult) = awaitSelection(selectionWindow)
         let selectionTimely = (try? selectionWindow.remaining()) != nil
-        guard selectionTimely, selectionError == nil, selectionObservation?.selected == true,
-              selectionResult == nil || selectionResult == .completed else {
-            let observed = "matches=\(selectionObservation?.matches ?? 0); value=\(selectionObservation?.value ?? "<missing>"); wait=\(selectionResult.map { String(describing: $0) } ?? "immediate"); timely=\(selectionTimely); error=\(selectionError.map { String(describing: $0) } ?? "<none>")"
-            throw RecoveryJourneyFailure.assertion("OCR \(id) selected after one activation", observed,
-                "one selected target switch observed within 10 seconds")
+        let observed = "matches=\(selectionObservation?.matches ?? 0); value=\(selectionObservation?.value ?? "<missing>"); wait=\(selectionResult.map { String(describing: $0) } ?? "immediate"); timely=\(selectionTimely); error=\(selectionError.map { String(describing: $0) } ?? "<none>")"
+        if selectionTimely, selectionError == nil, selectionObservation?.selected == true,
+           selectionResult == nil || selectionResult == .completed {
+            try ledger.require("OCR \(id) selected after one activation", true)
+            try ledger.require("OCR \(id) selected value", actual: selectionObservation?.value ?? "", expected: "1")
+            return
         }
-        try ledger.require("OCR \(id) selected after one activation", selectionObservation?.selected == true)
-        try ledger.require("OCR \(id) selected value", actual: selectionObservation?.value ?? "", expected: "1")
+        // One bounded second activation is permitted only when the first left no
+        // trace at all: the exact switch still reads 0, its admitted frame is
+        // unmoved, and its pixels are unchanged. Absent that evidence this is
+        // the same failure as before the gate existed. See docs/recovery-journey.md.
+        let admittedRegionAfter = RecoveryOCRSwitchRegion.capture(frame: frame)
+        let regionAvailable = admittedRegion != nil && admittedRegionAfter != nil
+        let retryAdmission = RecoveryOCRSelectionWindow.retryAdmission(
+            observation: selectionObservation, admittedFrame: frame,
+            regionAvailable: regionAvailable,
+            regionUnchanged: regionAvailable && admittedRegion!.isIdentical(to: admittedRegionAfter!))
+        var retryRecord: [String: Any] = ["schema_version": 1, "field": id, "activations": 1,
+                                          "observed": observed, "retry": retryAdmission.description]
+        guard retryAdmission == .allowed else {
+            if let data = try? JSONSerialization.data(withJSONObject: retryRecord, options: [.sortedKeys]),
+               data.count <= 4_096, let text = String(data: data, encoding: .utf8) {
+                print("ROOM_OCR_ACTIVATION_RETRY_V1 " + text)
+            }
+            throw RecoveryJourneyFailure.assertion("OCR \(id) selected after one activation",
+                observed + "; retry=\(retryAdmission)", "one selected target switch observed within 10 seconds")
+        }
+        // Canary: the retry is authorised only after a reversible gesture proves
+        // the input channel is delivering events *now*. A canary that does not
+        // move the admitted frame cancels the retry; it can never authorise one.
+        let canaryStart = try RecoveryOCRReadinessWindow().perform(stage: .coordinate) {
+            origin.withOffset(CGVector(dx: 0, dy: -60))
+        }
+        let canaryEnd = try RecoveryOCRReadinessWindow().perform(stage: .coordinate) {
+            origin.withOffset(CGVector(dx: 0, dy: -140))
+        }
+        canaryStart.press(forDuration: 0.05, thenDragTo: canaryEnd, withVelocity: .slow, thenHoldForDuration: 0.05)
+        let moved = readSwitchOnce()
+        let movedBy = moved.frame.map { abs($0.minY - frame.minY) }
+        canaryEnd.press(forDuration: 0.05, thenDragTo: canaryStart, withVelocity: .slow, thenHoldForDuration: 0.05)
+        let restored = readSwitchOnce()
+        func box(_ rect: CGRect) -> [CGFloat] { [rect.minX, rect.minY, rect.width, rect.height] }
+        var canaryRecord: [String: Any] = [:]
+        canaryRecord["moved_by"] = movedBy.map { Double($0) } ?? NSNull()
+        canaryRecord["restored"] = restored.frame.map(box) ?? NSNull()
+        canaryRecord["value"] = restored.value ?? NSNull()
+        retryRecord["canary"] = canaryRecord
+        func record(_ outcome: String) -> String {
+            retryRecord["result"] = outcome
+            guard let data = try? JSONSerialization.data(withJSONObject: retryRecord, options: [.sortedKeys]),
+                  data.count <= 4_096, let text = String(data: data, encoding: .utf8) else { return "" }
+            print("ROOM_OCR_ACTIVATION_RETRY_V1 " + text)
+            return text
+        }
+        guard let movedByValue = movedBy, movedByValue >= 20 else {
+            let detail = "canary_moved_by=\(movedBy.map { String(describing: $0) } ?? "<unreadable>")"
+            _ = record("cancelled")
+            throw RecoveryJourneyFailure.assertion("OCR \(id) input channel not delivering",
+                detail, "a reversible canary that moves the admitted switch frame before a retry")
+        }
+        guard restored.frame == frame, restored.value == "0" else {
+            let detail = "canary_moved_by=\(movedByValue); restored=\(restored.frame.map { box($0) }.map { String(describing: $0) } ?? "<unreadable>"); value=\(restored.value ?? "<unreadable>")"
+            _ = record("cancelled")
+            throw RecoveryJourneyFailure.assertion("OCR \(id) input canary not reversible",
+                detail, "the admitted switch frame restored before a retry")
+        }
+        // Second and final activation at the same admitted screen points.
+        let admission = RecoveryOCRReadinessWindow()
+        let retryOrigin = try admission.perform(stage: .origin) { origin.screenPoint }
+        let retryFrame = try admission.perform(stage: .currentFrame) { toggle.frame }
+        let retryStart = try admission.perform(stage: .coordinate) { start.screenPoint }
+        let retryEnd = try admission.perform(stage: .coordinate) { end.screenPoint }
+        guard retryFrame == frame, retryOrigin == frame.origin,
+              retryStart == startPoint, retryEnd == endPoint else {
+            _ = record("cancelled")
+            throw RecoveryJourneyFailure.assertion("OCR \(id) retry activation geometry",
+                "frame=\(box(retryFrame)); start=\(retryStart); end=\(retryEnd)",
+                "the admitted frame and endpoints unchanged by the canary")
+        }
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        let retryWindow = RecoveryOCRSelectionWindow()
+        let (retryObservation, retryError, retryResult) = awaitSelection(retryWindow)
+        let retryTimely = (try? retryWindow.remaining()) != nil
+        guard retryTimely, retryError == nil, retryObservation?.selected == true,
+              retryResult == nil || retryResult == .completed else {
+            _ = record("dropped")
+            throw RecoveryJourneyFailure.assertion("OCR \(id) selected after two activations",
+                "activations=2; canary=delivered; matches=\(retryObservation?.matches ?? 0); value=\(retryObservation?.value ?? "<missing>"); timely=\(retryTimely)",
+                "one selected target switch after the single permitted retry")
+        }
+        _ = record("selected")
+        try ledger.require("OCR \(id) first activation left no trace", true)
+        try ledger.require("OCR \(id) input canary moved and restored the admitted switch", true)
+        try ledger.require("OCR \(id) selected after two activations", true)
+        try ledger.require("OCR \(id) selected value", actual: retryObservation?.value ?? "", expected: "1")
     }
 
     private func backToDashboard(_ app: XCUIApplication) throws {
@@ -609,7 +716,7 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
         let saveReady = try dialog.waitForSelection(
             observe: { try dialog.captureSelection(folder: folder, pickers: pickers) },
             enabled: { try saveButton($0, window: dialog).isEnabled },
-            hittable: { try saveButton($0, window: dialog).isHittable })
+            hittable: { try self.admitSaveAction(saveButton($0, window: dialog), window: dialog) })
         try ledger.require("Files save dialog presented", saveReady)
         let filename = pickers.textFields.matching(identifier: "DOCPicker.filenameTextField").element
         try tap(filename, app: app)
@@ -671,8 +778,8 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
         try saving.waitAndTapSelection(
             observe: { try saving.captureSelection(folder: folder, pickers: pickers) },
             enabled: { try saveButton($0, window: saving).isEnabled },
-            hittable: { try saveButton($0, window: saving).isHittable },
-            tap: { try saveButton($0, window: saving).tap() })
+            hittable: { try self.admitSaveAction(saveButton($0, window: saving), window: saving) },
+            tap: { try self.tapSaveAction(saveButton($0, window: saving), window: saving) })
         let returning = ExportReturnReadiness(homeName: homeName)
         var returnSucceeded = false
         do {
@@ -726,6 +833,35 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
         try ledger.require("export returned to dashboard", returnSucceeded)
         try bridge.synchronize(role: role, phase: .after, test: self)
         try checkpoint(checkpointName, observations: ["save_name": observedName, "folder": observedFolder], app: app)
+    }
+
+    /// A remote Files action cannot be admitted through XCTest hit testing: the
+    /// picker lives in another process, and `isHittable` raises an XCTIssue —
+    /// "Activation point invalid and no suggested hit points based on element
+    /// frame" — once its view hands off, which aborts the journey instead of
+    /// answering false. Admit the exact bound button by a freshly re-read frame
+    /// that can carry a tap. Identity, enabled state and the frame are all
+    /// still required; a stale frame now fails the later filename, dismissal
+    /// and return assertions rather than killing the run mid-dialog.
+    private func admitSaveAction(_ button: XCUIElement, window: FilesNavigationReadiness) throws -> Bool {
+        let frame = try window.perform { button.frame }
+        let admitted = frame.width >= 1 && frame.height >= 1
+            && frame.minX.isFinite && frame.minY.isFinite
+            && frame.maxX.isFinite && frame.maxY.isFinite
+            && frame.maxX > 0 && frame.maxY > 0
+        guard !admitted else { return true }
+        let record: [String: Any] = ["schema_version": 1, "action": "save",
+                                     "frame": [frame.minX, frame.minY, frame.width, frame.height],
+                                     "admitted": false]
+        if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]),
+           data.count <= 512, let text = String(data: data, encoding: .utf8) {
+            print("ROOM_FILES_SAVE_ADMISSION_V1 " + text)
+        }
+        return false
+    }
+
+    private func tapSaveAction(_ button: XCUIElement, window: FilesNavigationReadiness) throws {
+        try window.perform { button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
     }
 
     private func enterFilesFolder(_ folder: String, create: Bool, app: XCUIApplication) throws {

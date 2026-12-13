@@ -435,8 +435,10 @@ for 0.1 seconds before release. Both endpoints and the intervening straight path
 stay inside the verified switch frame. Coordinates
 remain dynamic; this check is admission evidence, not an atomic guarantee that
 the layout cannot move before event delivery.
-The test accepts the exact post-gesture value `1` only within the original ten-second
-observation window, with no toggle retry. The later four-field observation, `Apply 2` check and
+The first activation's exact post-gesture value `1` is accepted only within its
+original ten-second observation window. One second activation is permitted only when
+the first left no trace of delivery, under [the retry gate](#bounded-retry-after-an-undelivered-activation);
+every other outcome still fails at the first window. The later four-field observation, `Apply 2` check and
 selective-update artifact checks remain mandatory.
 
 In main run `41915887192`, attempt 1, the synthesized event recorded one 50 ms
@@ -448,7 +450,8 @@ application root, so it does not prove dispatch to the switch's handler. The
 record does not support coordinate drift or a slow selection query as the cause.
 The single directed drag replaces that short tap; it still requires a fresh
 native run to prove selection and the complete recovery journey. No state is
-set through a test hook, and no second gesture or longer timeout is allowed.
+set through a test hook; a second gesture is permitted only under the retry gate
+below, and no window is lengthened.
 
 In run `41800293919`, attempt 2, the native element tap used the AX visible point
 `(310, 353)` for the model switch at `(309, 352, 61, 28)`, rather than its center
@@ -531,6 +534,46 @@ and an immediate state check address the interaction ambiguity; a native run is
 still required to establish that selection and the rest of the journey pass.
 Those interaction changes did not alter resource caps, result-retention checks
 or acceptance requirements.
+
+#### Bounded retry after an undelivered activation
+
+In run `49056796584`, attempt 1 (2026-12-13, source tree `f6b12a54`), the same
+switch at `(309, 352, 61, 28)` again read `value=0` after the single directed
+drag from `(324.25, 366)` to `(354.75, 366)`. The recorded `Synthesized Event`
+path shows the drag was admitted and synthesized, the ten-second window completed
+ten snapshot queries, and frames extracted from the run's own screen recording show
+the knob at rest throughout — the same signature recorded above for the centre tap.
+That run failed the journey; attempt 2 passed OCR and failed later at the Files
+Save action, and the identical source tree had passed this check on 2026-12-12
+(run `48978304981`).
+
+A lost event is not the app's answer, and it cannot be distinguished from an
+ignored event by the gesture alone. The journey therefore permits exactly one
+second activation, and only when three independent proofs show the first never
+reached the control:
+
+- the last observation in the window still reads exactly one target switch with
+  the exact value `0` — the value never left zero and no observation reported `1`;
+- the switch's accessibility frame is unchanged from the admitted frame;
+- the pixels of the admitted switch frame are identical to the baseline captured
+  immediately before the first activation.
+
+Any missing proof refuses the retry and the run fails exactly as it did before the
+gate existed, with `retry=refused(<reason>)` in the message. A permitted retry is
+still not evidence: before it, one reversible scroll moves the switch frame and a
+second restores it, and the retry happens only if that canary proves the input
+channel is delivering events at that moment. A canary that does not move the
+control fails as `OCR <field> input channel not delivering` without a second
+activation, so the canary can cancel a retry but never authorise one. The second
+activation re-admits the same frame and endpoints, gets its own ten-second window,
+and must produce the exact value `1`; a second silence fails as
+`OCR <field> selected after two activations` and no third gesture exists. Each
+outcome is recorded as `ROOM_OCR_ACTIVATION_RETRY_V1` with the first window's
+observation, the admission verdict, the canary's movement and restoration, and the
+result, and successful retries add ledger lines for the untraced first activation,
+the canary and the final value. `scripts/test-rc-backup-selection.py` compiles this
+method against host fixtures that drive every refusal, the canary cancellation and
+the two-silence failure, so the retry cannot be used as a blanket excuse.
 
 ### Native export menu actions
 
@@ -964,9 +1007,18 @@ The unique picker resolver preserves native errors: a missing or ambiguous picke
 fails rather than becoming a pending observation. Within a resolved picker, each
 probe rejects ambiguous or wrongly nested owners and titles; omitted children
 remain pending. Live interaction resolves Save under the exact owner identifier
-returned by that probe and checks enabled/hittable state. After filename editing
+returned by that probe, checks its enabled state, and admits the button by a
+freshly re-read frame that can carry a tap rather than by native hit testing. The
+remote picker lives in another process: in run `49056796584`, attempt 2, `isHittable`
+on the exact `DOCPicker.actionButton` at `(319.7, 92, 62.3, 36)` raised
+`Activation point invalid and no suggested hit points based on element frame`
+instead of answering, which aborted the journey in
+[`saveExport`](../UITests/InventoryRecoveryJourneyTests.swift).
+An inadmissible frame stays pending and is re-resolved on the next probe, so a stale
+hit point is re-read rather than matched by title. After filename editing
 and evidence capture, the final Save phase takes a fresh scoped snapshot and taps
-once. Both phases use the fixed 30-second Files allowance; late or throwing operations
+once, at the centre of that re-read frame. Both phases use the fixed 30-second
+Files allowance; late or throwing operations
 cannot authorize a tap. Replacing four serial scope-count queries does not promise
 that any native operation will finish in time. The complete new hosted journey
 must still verify all exported and restored bytes.

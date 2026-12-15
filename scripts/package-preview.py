@@ -12,15 +12,26 @@ import plistlib
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from xml.parsers.expat import ExpatError
 import zipfile
 
+try:  # scripts on sys.path, the way the workflows run them
+    import release_plan_state
+except ModuleNotFoundError:  # imported by a test loader, scripts not on the path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import release_plan_state
+
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "release-dist"
 APP = ROOT / ".build/ReleaseSimulator/Build/Products/Release-iphonesimulator/RoomInventory.app"
 REQUEST = ROOT / ".build/preview-request.json"
+PLAN = ROOT / ".release-plan.json"
+EVIDENCE = ROOT / ".release-inputs.json"
 EXECUTABLE = "RoomInventory"
 
 
@@ -38,10 +49,44 @@ def validate_request(version: str, channel: str, *, root: Path = ROOT) -> None:
 
 
 def ensure_clean_source() -> str:
+    """Require a committed checkout, allowing only a frozen plan's own edits."""
     source = checked_output("git", "rev-parse", "HEAD")
-    if checked_output("git", "status", "--porcelain", "--untracked-files=all"):
-        raise ValueError("Preview packaging requires a clean committed checkout; preserve and commit reviewed work first")
+    try:
+        release_plan_state.require_only_plan_edits(
+            ROOT,
+            "Preview packaging requires a clean committed checkout; preserve and commit reviewed work first",
+        )
+    except ValueError as error:
+        raise ValueError(str(error)) from None
     return source
+
+
+def declared_bundle_versions(root: Path | None = None) -> tuple[str, str]:
+    """Return the base and build numbers this checkout can legitimately build."""
+    root = root or ROOT
+    settings = yaml.safe_load((root / "project.yml").read_text())["settings"]["base"]
+    base = str(settings["MARKETING_VERSION"])
+    build = str(settings["CURRENT_PROJECT_VERSION"])
+    plan, evidence = root / PLAN.name, root / EVIDENCE.name
+    if not plan.is_file():
+        if base != "0.0.0" or build != "1":
+            raise ValueError("An unstamped checkout must carry the version placeholders")
+        return base, build
+    frozen = json.loads(plan.read_text())
+    stamp = json.loads(evidence.read_text())
+    applied = [
+        field["value"]
+        for item in stamp.get("files", [])
+        if item.get("path") == "project.yml"
+        for field in item.get("fields", [])
+    ]
+    if (
+        (root / "VERSION").read_text().strip() != frozen["base_version"]
+        or stamp.get("source_sha") != frozen["source_sha"]
+        or sorted(str(value) for value in applied) != sorted([base, build])
+    ):
+        raise ValueError("The stamped version inputs disagree with the frozen release plan")
+    return base, build
 
 
 def validate_app_payload(app: Path, *, root: Path = ROOT) -> dict[Path, tuple[bytes, os.stat_result]]:
@@ -159,7 +204,12 @@ def main() -> None:
         raise ValueError("Invalid Simulator app metadata: Info.plist") from None
     if not isinstance(info, dict) or info.get("CFBundleExecutable") != EXECUTABLE:
         raise ValueError("Unexpected Simulator app executable in Info.plist")
-    if info.get("CFBundleShortVersionString") != args.version or info.get("CFBundleIdentifier") != "com.alvit.roominventory":
+    bundle_base, bundle_build = declared_bundle_versions()
+    if (
+        info.get("CFBundleShortVersionString") != bundle_base
+        or info.get("CFBundleVersion") != bundle_build
+        or info.get("CFBundleIdentifier") != "com.alvit.roominventory"
+    ):
         raise ValueError("Built app identity/version differs from release inputs")
     platforms = info.get("CFBundleSupportedPlatforms", [])
     if not isinstance(platforms, list) or "iPhoneSimulator" not in platforms:
@@ -197,6 +247,9 @@ def main() -> None:
         "repository": "4alvit/room-inventory-ios",
         "source_commit": source,
         "base_version": args.version,
+        "bundle_version": bundle_base,
+        "bundle_build": bundle_build,
+        "version_source": "frozen-release-plan" if (ROOT / PLAN.name).is_file() else "placeholder",
         "channel": args.channel,
         "artifact_kind": "unsigned-ios-simulator-preview",
         "app_store_release": False,

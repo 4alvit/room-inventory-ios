@@ -19,9 +19,22 @@ def main() -> None:
     if not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", version):
         raise SystemExit("VERSION must be a numeric X.Y.Z base version")
     project = yaml.safe_load((ROOT / "project.yml").read_text())
-    if project["settings"]["base"]["MARKETING_VERSION"] != version:
-        raise SystemExit("project.yml MARKETING_VERSION and VERSION differ")
+    settings = project["settings"]["base"]
+    if settings["MARKETING_VERSION"] != "0.0.0" or str(settings["CURRENT_PROJECT_VERSION"]) != "1":
+        raise SystemExit("project.yml must carry the version placeholders, not a release")
     policy = json.loads((ROOT / ".release-policy.json").read_text())
+    if (policy.get("version_state") or {}).get("file") != "VERSION":
+        raise SystemExit("VERSION must be the one authored version file")
+    declared = {(item["path"], item.get("field")) for item in policy["versioning"]["files"]}
+    if declared != {
+        ("project.yml", "settings.base.MARKETING_VERSION"),
+        ("project.yml", "settings.base.CURRENT_PROJECT_VERSION"),
+    }:
+        raise SystemExit("The version inputs must be the two project.yml settings")
+    for path in ROOT.joinpath("App").rglob("Info.plist"):
+        with path.open("rb") as stream:
+            if "$(MARKETING_VERSION)" not in stream.read().decode():
+                raise SystemExit(f"Info.plist must reference MARKETING_VERSION: {path.name}")
     if policy["repository"] != "4alvit/room-inventory-ios" or policy["version_file"] != "VERSION":
         raise SystemExit("Unexpected release repository or version source")
     for path in ROOT.joinpath("App").rglob("*.plist"):

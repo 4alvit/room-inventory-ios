@@ -67,12 +67,13 @@ jobs:
     needs: scope
     if: ${{ needs.scope.outputs.run == 'true' }}
     runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || (github.event.repository.private == true && '[]') || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 30
     outputs:
       channel: ${{ steps.metadata.outputs.channel }}
       version: ${{ steps.metadata.outputs.version }}
       build: ${{ steps.metadata.outputs.build }}
       status: ${{ steps.metadata.outputs.status }}
+      plan_artifact: ${{ steps.metadata.outputs.plan_artifact }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -100,52 +101,26 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-gh-config"
           echo "GH_CONFIG_DIR=$RUNNER_TEMP/release-gh-config" >> "$GITHUB_ENV"
       - id: metadata
-        run: |
-          python3 - <<'PY'
-          import json, os, subprocess
-          with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as event_file:
-              event = json.load(event_file)
-          default = event['repository']['default_branch']
-          if os.environ['GITHUB_REF'] != 'refs/heads/' + default:
-              raise SystemExit('Release pipeline must run from the default branch')
-          inputs = event.get('inputs') or {}
-          if inputs.get('expected_sha') and inputs['expected_sha'] != os.environ['GITHUB_SHA']:
-              raise SystemExit('Default branch changed since the local release request; refresh and retry')
-          kind = os.environ['GITHUB_EVENT_NAME']
-          channel = 'nightly' if kind == 'schedule' else ('beta' if kind == 'push' else inputs.get('channel', ''))
-          if channel not in {'nightly', 'beta', 'rc', 'stable'}:
-              raise SystemExit('Invalid release channel')
-          if kind == 'workflow_dispatch' and channel != 'nightly' and os.environ.get('PUBLICATION_ENABLED') != 'true':
-              raise SystemExit('Enable RELEASE_CHANNELS_ENABLED only after release protections and deployment hooks are migrated')
-          with open('.release-policy.json', encoding='utf-8') as policy_file:
-              config = json.load(policy_file)
-          if config.get('mode', 'release') != 'release':
-              raise SystemExit('This repository policy does not permit releases')
-          if config.get('release_blockers'):
-              raise SystemExit('Release blocked: ' + '; '.join(config['release_blockers']))
-          version = ''
-          if channel != 'stable':
-              version = subprocess.check_output(['python3', 'scripts/release.py', 'resolve', '--version', inputs.get('version', '')], text=True).strip()
-          elif kind != 'workflow_dispatch':
-              raise SystemExit('Stable requires manual workflow_dispatch')
-          if channel in {'rc', 'stable'} and config.get('stable_blockers'):
-              raise SystemExit('Stable blocked: ' + '; '.join(config['stable_blockers']))
-          import sys
-          sys.path.insert(0, 'scripts')
-          import release_control as rc
-          closed = rc.closed_push_cycle(rc.GitHub(os.environ['GITHUB_REPOSITORY']), version, kind) if kind == 'push' else None
-          if closed:
-              rc.emit_result(closed)
-              raise SystemExit(0)
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'channel={channel}\nversion={version}\nbuild={str(channel != "stable").lower()}\n')
-          PY
+        run: python3 scripts/release_versioned.py prepare --repo "$GITHUB_REPOSITORY"
         env:
           PUBLICATION_ENABLED: ${{ vars.RELEASE_CHANNELS_ENABLED }}
           GH_TOKEN: ${{ github.token }}
+          RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
+      - name: Store exact version plan before building
+        if: ${{ steps.metadata.outputs.build == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.metadata.outputs.plan_artifact }}
+          path: .release-plan.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+    permissions:
+      contents: write
+      actions: read
   checks:
     needs: prepare
-    if: ${{ needs.prepare.outputs.channel != 'stable' }}
+    if: ${{ !cancelled() && ((needs.prepare.result == 'success' && (needs.prepare.outputs.build == 'true' || needs.prepare.outputs.status == 'version-required')) || (needs.prepare.result == 'failure' && github.repository == '4alvit/room-inventory-ios' && github.ref == 'refs/heads/main')) }}
     uses: ./.github/workflows/quality-gate.yml
     with:
       force-full: true
@@ -160,16 +135,18 @@ jobs:
     uses: ./.github/workflows/release-build.yml
     permissions:
       contents: read
+      actions: read
     with:
       version: ${{ needs.prepare.outputs.version }}
       channel: ${{ needs.prepare.outputs.channel }}
+      release_plan_artifact: ${{ needs.prepare.outputs.plan_artifact }}
   gate:
     name: Release gate
     needs:
       - prepare
       - checks
       - build
-    if: ${{ always() && needs.prepare.result != 'skipped' && needs.prepare.outputs.channel != 'stable' }}
+    if: ${{ always() && (needs.prepare.outputs.build == 'true' || needs.prepare.outputs.status == 'version-required') }}
     runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || (github.event.repository.private == true && '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
@@ -225,9 +202,14 @@ jobs:
           echo "GH_HOST=github.com" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/release-gh-config"
           echo "GH_CONFIG_DIR=$RUNNER_TEMP/release-gh-config" >> "$GITHUB_ENV"
+      - name: Download the plan used by every build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.prepare.outputs.plan_artifact }}
+          path: .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-assets*
+          pattern: release-assets*-run-${{ github.run_id }}-attempt-*
           path: .release-download
           merge-multiple: false
       - run: python3 scripts/release.py collect .release-download .release-assets
@@ -238,9 +220,9 @@ jobs:
           RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: python3 scripts/release_control.py candidate --repo "$GITHUB_REPOSITORY" --channel "$CHANNEL" --version "$VERSION" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --assets .release-assets
+        run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
       - name: Store immutable promotion evidence
-        if: ${{ steps.publication.outputs.status != 'superseded' }}
+        if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence
@@ -250,7 +232,7 @@ jobs:
           retention-days: 90
   stable:
     needs: prepare
-    if: ${{ needs.prepare.outputs.channel == 'stable' }}
+    if: ${{ needs.prepare.outputs.channel == 'stable' && needs.prepare.outputs.build == 'false' }}
     runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || (github.event.repository.private == true && '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     environment: release
@@ -288,3 +270,67 @@ jobs:
           RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           RC_TAG: ${{ inputs.rc_tag }}
         run: python3 scripts/release_control.py promote --repo "$GITHUB_REPOSITORY" --rc "$RC_TAG" --run-id "$GITHUB_RUN_ID"
+  final:
+    needs:
+      - prepare
+      - gate
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.prepare.outputs.channel == 'stable' && needs.prepare.outputs.build == 'true' }}
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS || '[]') || (github.event.repository.private == true && '[]') || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+      - name: Install the qualified GitHub CLI
+        env:
+          GODEBUG: fips140=on
+        run: |
+          python3 scripts/install_release_gh.py --output "$RUNNER_TEMP/release-gh/gh"
+          echo "$RUNNER_TEMP/release-gh" >> "$GITHUB_PATH"
+          echo "GODEBUG=fips140=on" >> "$GITHUB_ENV"
+          echo "GH_HOST=github.com" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/release-gh-config"
+          echo "GH_CONFIG_DIR=$RUNNER_TEMP/release-gh-config" >> "$GITHUB_ENV"
+      - name: Download the plan used by every build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.prepare.outputs.plan_artifact }}
+          path: .
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-assets*-run-${{ github.run_id }}-attempt-*
+          path: .release-download
+          merge-multiple: false
+      - run: python3 scripts/release.py collect .release-download .release-assets
+      - name: Publish the separately validated final packages after approval
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
+      - name: Store immutable promotion evidence
+        if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-evidence
+          path: .release-evidence/release-manifest.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+    environment: release

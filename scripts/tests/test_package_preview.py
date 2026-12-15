@@ -59,7 +59,8 @@ class AppPayloadTests(unittest.TestCase):
         self.info = {
             "CFBundleExecutable": "RoomInventory",
             "CFBundleIdentifier": "com.alvit.roominventory",
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": "0.0.0",
+            "CFBundleVersion": "1",
             "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
             "MinimumOSVersion": "17.0",
         }
@@ -68,6 +69,14 @@ class AppPayloadTests(unittest.TestCase):
         self.request = self.root / "preview-request.json"
         self.request.write_text(json.dumps({"source_commit": "a" * 40, "base_version": "0.1.0", "channel": "rc"}))
         (self.root / "VERSION").write_text("0.1.0\n")
+        self.write_project()
+
+    def write_project(self, base="0.0.0", build="1"):
+        (self.root / "project.yml").write_text(
+            "settings:\n  base:\n"
+            f'    MARKETING_VERSION: "{base}"\n'
+            f'    CURRENT_PROJECT_VERSION: "{build}"\n'
+        )
 
     def write_info(self):
         (self.app / "Info.plist").write_bytes(plistlib.dumps(self.info))
@@ -295,6 +304,7 @@ class AppPayloadTests(unittest.TestCase):
             ("CFBundleExecutable", "../unexpected", "executable"),
             ("CFBundleIdentifier", "com.example.other", "identity/version"),
             ("CFBundleShortVersionString", "9.9.9", "identity/version"),
+            ("CFBundleVersion", "9.9.9", "identity/version"),
             ("CFBundleSupportedPlatforms", ["iPhoneOS"], "Simulator build"),
             ("CFBundleSupportedPlatforms", "iPhoneSimulator", "Simulator build"),
         )
@@ -423,6 +433,88 @@ class AppPayloadTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "architecture-read-error") as error:
                 MODULE.snapshot_architectures(self.executable_bytes)
         self.assertNotIn("private-developer", str(error.exception))
+
+
+class DeclaredVersionTests(unittest.TestCase):
+    """The bundle must report what the tree declares, placeholders or a frozen plan."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / "VERSION").write_text("0.1.0\n")
+        (self.root / ".release-policy.json").write_text(
+            json.dumps({"versioning": {"files": [{"path": "project.yml"}]}})
+        )
+
+    def write_project(self, base, build):
+        (self.root / "project.yml").write_text(
+            f'settings:\n  base:\n    MARKETING_VERSION: "{base}"\n'
+            f'    CURRENT_PROJECT_VERSION: "{build}"\n'
+        )
+
+    def write_plan(self, base="0.1.0", build="1.0.1", applied=None):
+        (self.root / ".release-plan.json").write_text(
+            json.dumps({"base_version": base, "source_sha": "a" * 40})
+        )
+        (self.root / ".release-inputs.json").write_text(
+            json.dumps(
+                {
+                    "source_sha": "a" * 40,
+                    "files": [
+                        {
+                            "path": "project.yml",
+                            "fields": [{"value": value} for value in applied or (base, build)],
+                        }
+                    ],
+                }
+            )
+        )
+
+    def test_an_unstamped_tree_reports_the_placeholders(self):
+        self.write_project("0.0.0", "1")
+        self.assertEqual(MODULE.declared_bundle_versions(self.root), ("0.0.0", "1"))
+
+    def test_an_unstamped_tree_refuses_a_release_number(self):
+        self.write_project("0.1.0", "1")
+        with self.assertRaisesRegex(ValueError, "placeholders"):
+            MODULE.declared_bundle_versions(self.root)
+
+    def test_a_stamped_tree_reports_the_frozen_plan(self):
+        self.write_project("0.1.0", "1.0.1")
+        self.write_plan()
+        self.assertEqual(MODULE.declared_bundle_versions(self.root), ("0.1.0", "1.0.1"))
+
+    def test_a_stamped_tree_must_match_its_plan_and_evidence(self):
+        self.write_project("0.1.0", "1.0.1")
+        self.write_plan(applied=("0.1.0", "9.9.9"))
+        with self.assertRaisesRegex(ValueError, "disagree with the frozen release plan"):
+            MODULE.declared_bundle_versions(self.root)
+        self.write_plan(base="0.2.0", applied=("0.1.0", "1.0.1"))
+        with self.assertRaisesRegex(ValueError, "disagree with the frozen release plan"):
+            MODULE.declared_bundle_versions(self.root)
+
+    def test_only_a_frozen_plan_may_dirty_a_committed_checkout(self):
+        state = MODULE.release_plan_state
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.write_project("0.0.0", "1")
+        subprocess.run(
+            ["git", "-C", str(self.root), "add", "-A"], check=True
+        )
+        subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t",
+             "commit", "-qm", "source"], check=True
+        )
+        state.require_only_plan_edits(self.root, "requires a clean checkout")
+        self.write_project("0.1.0", "1.0.1")
+        with self.assertRaisesRegex(ValueError, "requires a clean checkout"):
+            state.require_only_plan_edits(self.root, "requires a clean checkout")
+        self.write_plan()
+        state.require_only_plan_edits(self.root, "requires a clean checkout")
+        (self.root / "notes.txt").write_text("unrelated\n")
+        with self.assertRaisesRegex(ValueError, "Only the frozen release plan"):
+            state.require_only_plan_edits(self.root, "requires a clean checkout")
+
 
 
 if __name__ == "__main__":

@@ -376,16 +376,17 @@ class PreviewCLITests(unittest.TestCase):
             event_path = Path(temporary) / "event.json"
             env["GITHUB_EVENT_PATH"] = str(event_path)
             variants = [
-                (event, [PRIVATE]),
-                (event, subprocess.CalledProcessError(1, ["git", PRIVATE], output=PRIVATE, stderr=PRIVATE)),
-                (dict(event, pull_request=None), ["", HEAD, TREE]),
+                (event, [subprocess.CalledProcessError(1, ["git", PRIVATE], output=PRIVATE, stderr=PRIVATE)], []),
+                (event, [HEAD, TREE], [PRIVATE]),
+                (dict(event, pull_request=None), [HEAD, TREE], []),
             ]
-            for document, git_result in variants:
+            for document, git_result, uncommitted in variants:
                 with self.subTest(document=document, git_result=git_result):
                     event_path.write_text(json.dumps(document))
                     stdout, stderr = io.StringIO(), io.StringIO()
                     with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["preview-provenance.py", "check"]), \
                          patch.object(PROVENANCE.subprocess, "check_output", side_effect=git_result), \
+                         patch.object(PROVENANCE.release_plan_state, "uncommitted", return_value=uncommitted), \
                          redirect_stdout(stdout), redirect_stderr(stderr):
                         with self.assertRaises(SystemExit) as error:
                             PROVENANCE.main()
@@ -400,12 +401,13 @@ class PreviewCLITests(unittest.TestCase):
             env["GITHUB_EVENT_PATH"] = str(event_path)
             stdout = io.StringIO()
             with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["preview-provenance.py", "check"]), \
-                 patch.object(PROVENANCE.subprocess, "check_output", side_effect=["", HEAD, TREE]) as git, \
+                 patch.object(PROVENANCE.subprocess, "check_output", side_effect=[HEAD, TREE]) as git, \
+                 patch.object(PROVENANCE.release_plan_state, "uncommitted", return_value=[]) as uncommitted, \
                  patch.object(PROVENANCE, "record") as record, redirect_stdout(stdout):
                 PROVENANCE.main()
+            uncommitted.assert_called_once()
             record.assert_not_called()
             self.assertEqual([call.args[0] for call in git.call_args_list], [
-                ["git", "status", "--porcelain", "--untracked-files=all"],
                 ["git", "rev-parse", "HEAD"], ["git", "rev-parse", "HEAD^{tree}"],
             ])
             self.assertEqual(stdout.getvalue(), "Preview checkout provenance verified\n")
@@ -421,7 +423,8 @@ class PreviewCLITests(unittest.TestCase):
             for failure in [None, OSError(PRIVATE)]:
                 stdout = io.StringIO()
                 with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["preview-provenance.py", "record"]), \
-                     patch.object(PROVENANCE.subprocess, "check_output", side_effect=["", HEAD, TREE]), \
+                     patch.object(PROVENANCE.subprocess, "check_output", side_effect=[HEAD, TREE]), \
+                     patch.object(PROVENANCE.release_plan_state, "uncommitted", return_value=[]), \
                      patch.object(PROVENANCE, "record", side_effect=failure) as record, redirect_stdout(stdout):
                     if failure:
                         with self.assertRaises(SystemExit) as error:
@@ -442,12 +445,13 @@ class PreviewWorkflowTests(unittest.TestCase):
             for path in (ROOT / ".github/workflows").glob("*.yml")
         }
         cls.ci = cls.workflows["ci.yml"]
+        cls.preview = cls.workflows["preview-build.yml"]
         cls.release = cls.workflows["release-build.yml"]
 
     def test_preview_is_nested_under_ios_success_and_same_repository_pr_only(self):
         preview = self.ci["jobs"]["preview"]
         self.assertEqual(preview["needs"], ["ios", "recovery"])
-        self.assertEqual(preview["uses"], "./.github/workflows/release-build.yml")
+        self.assertEqual(preview["uses"], "./.github/workflows/preview-build.yml")
         self.assertEqual(" ".join(preview["if"].split()),
                          "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}")
         self.assertNotIn("continue-on-error", preview)
@@ -459,7 +463,7 @@ class PreviewWorkflowTests(unittest.TestCase):
         })
 
     def test_reusable_workflows_add_no_independent_pr_or_privileged_trigger(self):
-        for workflow in [self.ci, self.release]:
+        for workflow in [self.ci, self.preview, self.release]:
             self.assertEqual(set(workflow["on"]), {"workflow_call"})
         pr_entries = {name for name, workflow in self.workflows.items() if "pull_request" in workflow["on"]}
         self.assertEqual(pr_entries, {"quality-gate.yml"})
@@ -544,11 +548,11 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertIn('Path("VERSION")', output_script)
 
     def test_optional_pr_inputs_default_to_release_event_checkout(self):
-        inputs = self.release["on"]["workflow_call"]["inputs"]
+        inputs = self.preview["on"]["workflow_call"]["inputs"]
         for name in ["source-ref", "tested-commit", "tested-tree"]:
             self.assertEqual({key: inputs[name][key] for key in ["required", "type", "default"]},
                              {"required": "false", "type": "string", "default": ""})
-        package = self.release["jobs"]["package"]
+        package = self.preview["jobs"]["package"]
         self.assertEqual(package["env"], {
             "DEVELOPER_DIR": "/Applications/Xcode_27.1.app/Contents/Developer",
             "PREVIEW_SOURCE_REF": "${{ inputs.source-ref }}",
@@ -557,10 +561,30 @@ class PreviewWorkflowTests(unittest.TestCase):
         })
         caller = self.workflows["release-pipeline.yml"]["jobs"]["build"]
         self.assertEqual(caller["uses"], "./.github/workflows/release-build.yml")
-        self.assertEqual(set(caller["with"]), {"version", "channel"})
+        self.assertIn("release_plan_artifact", caller["with"])
+
+    def test_the_release_adapter_requires_and_stamps_the_frozen_plan(self):
+        inputs = self.release["on"]["workflow_call"]["inputs"]
+        self.assertEqual({key: inputs["release_plan_artifact"][key] for key in ["required", "type"]},
+                         {"required": "true", "type": "string"})
+        steps = self.release["jobs"]["package"]["steps"]
+        names = [step.get("name") for step in steps]
+        download = names.index("Download frozen release plan")
+        stamp = names.index("Stamp the frozen plan over the committed placeholders")
+        build = names.index("Build committed preview assets")
+        receipt = names.index("Bind the preview to the frozen plan")
+        verify = names.index("Verify payload hashes")
+        self.assertLess(download, stamp)
+        self.assertLess(stamp, build)
+        self.assertLess(verify, receipt)
+        self.assertEqual(steps[download]["with"]["name"], "${{ inputs.release_plan_artifact }}")
+        self.assertEqual(steps[stamp]["run"], "python3 scripts/apply_release_plan.py --plan .release-plan.json")
+        self.assertIn("version_receipt.py create", steps[receipt]["run"])
+        upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertNotIn("github.event", upload["with"]["name"])
 
     def test_checkout_revisions_come_only_from_their_explicit_event_context(self):
-        steps = self.release["jobs"]["package"]["steps"]
+        steps = self.preview["jobs"]["package"]["steps"]
         checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
         self.assertEqual(len(checkouts), 2)
         by_event = {step.get("if"): step for step in checkouts}
@@ -582,7 +606,7 @@ class PreviewWorkflowTests(unittest.TestCase):
             ))
 
     def test_upload_follows_provenance_and_checksum_validation(self):
-        steps = self.release["jobs"]["package"]["steps"]
+        steps = self.preview["jobs"]["package"]["steps"]
         check = next(i for i, step in enumerate(steps) if step.get("run") == "python3 scripts/preview-provenance.py check")
         build = next(i for i, step in enumerate(steps) if "bash scripts/package-release.sh" in step.get("run", ""))
         record = next(i for i, step in enumerate(steps) if step.get("run") == "python3 scripts/preview-provenance.py record")

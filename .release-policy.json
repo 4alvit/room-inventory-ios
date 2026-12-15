@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "toolkit_revision": "24f8ae1fb5cef1ec1a8535b9974a0bc40c31e608"
+    "toolkit_revision": "d69f0a671c13dfe3db8eaaffc64a3dd31f11aa84"
   },
   "repository": "4alvit/room-inventory-ios",
   "mode": "release",
@@ -18,7 +18,7 @@
   "artifact_pattern": "release-assets*",
   "version_file": "VERSION",
   "release_notes": "CHANGELOG.md",
-  "toolkit_revision": "24f8ae1fb5cef1ec1a8535b9974a0bc40c31e608",
+  "toolkit_revision": "d69f0a671c13dfe3db8eaaffc64a3dd31f11aa84",
   "change_scope": {
     "documentation_paths": [
       "Core/README.md"
@@ -39,5 +39,31 @@
   ],
   "release_concurrency": {
     "queue": "single"
+  },
+  "versioning": {
+    "schema": 1,
+    "promotion": "promote-bytes",
+    "build_number_floor": 1,
+    "files": [
+      {
+        "path": "project.yml",
+        "format": "yaml",
+        "field": "settings.base.MARKETING_VERSION",
+        "value": "base"
+      },
+      {
+        "path": "project.yml",
+        "format": "yaml",
+        "field": "settings.base.CURRENT_PROJECT_VERSION",
+        "value": "apple-build"
+      }
+    ],
+    "required_build_receipts": [
+      "release-inputs-simulator.json"
+    ],
+    "toolkit_revision": "d69f0a671c13dfe3db8eaaffc64a3dd31f11aa84"
+  },
+  "version_state": {
+    "file": "VERSION"
   }
 }

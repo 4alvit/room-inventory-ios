@@ -9,6 +9,13 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+try:  # scripts on sys.path, the way the workflows run them
+    import release_plan_state
+except ModuleNotFoundError:  # imported by a test loader, scripts not on the path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import release_plan_state
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "4alvit/room-inventory-ios"
@@ -134,8 +141,9 @@ def main() -> None:
             raise ValueError("Expected an event object")
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=ROOT, text=True, stderr=subprocess.PIPE).strip()
-        if git("status", "--porcelain", "--untracked-files=all"):
-            raise ValueError("Preview provenance requires a clean checkout")
+        release_plan_state.require_only_plan_edits(
+            ROOT, "Preview provenance requires a clean checkout"
+        )
         identity = context(git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}"), dict(os.environ), event)
         if action == "record":
             record(ROOT / "release-dist", identity)

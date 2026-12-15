@@ -87,8 +87,8 @@ pushes request beta builds through the same validation and build gates. Publicat
 also requires the opt-in variable and an eligible unreleased base version. GitHub can delay
 scheduled runs; schedule timing is not an SLA. A committed base version (`X.Y.Z`)
 is required. Version changes go through PR review, including any native companion
-version files. Native binaries keep that base version; the release manifest records
-the beta/RC/nightly channel and exact source SHA.
+version files. The frozen release plan supplies full candidate versions to declared
+format adapters before compilation; the manifest binds the plan and build receipts.
 
 From a clean checkout matching GitHub's default-branch HEAD:
 
@@ -108,7 +108,7 @@ branch; `package` builds locally, `status` reads run history, and `--dry-run` on
 displays the request.
 
 If the base version already has a stable release, bump the committed version through
-a PR before beta/RC publication. Nightly builds may still use that existing base.
+a PR before beta/RC publication. Nightly builds may still use that existing base. After every fresh check and platform build passes, an automatic nightly skips duplicate GitHub publication if retained immutable evidence qualifies an existing beta/RC/stable at the same source, policy and base. It reports `reused` with that tag, retains its Actions build artifacts, and does not advance the publication floor or create new promotion evidence. Reserved counters may have gaps. Mutable build inputs and current security databases are still exercised. Manual nightly requests, new sources and missing/expired/unverifiable evidence retain full publication.
 Automatic push betas skip packaging/publication with `version-required` when their
 committed base already has a stable tag. Quality and security checks still run.
 Prepare the next version through a PR; manual beta/RC requests still fail strictly.
@@ -295,3 +295,138 @@ into consumer repositories.
 References: [GitHub schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule),
 [protected environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
 [artifact provenance](https://docs.github.com/en/rest/actions/artifacts).
+
+## Migrating artifact selection without upgrading a consumer
+
+For an existing public, hosted, versioned release pipeline, run the following
+from a toolkit Git checkout containing the consumer's pinned shared fuzz commit:
+
+```sh
+python3 scripts/install_release.py /path/to/consumer --release-attempts-only --check
+python3 scripts/install_release.py /path/to/consumer --release-attempts-only
+```
+
+The check reports drift without writing. The migration changes artifact names
+and selectors in the existing generated release pipeline and its exclusive local
+build adapters. It retains workflow pins, commands, gates, permissions, version
+plans, exact-ID downloads and runtime files. Review and merge the producer and
+collector changes together. This mode does not update dependencies, run builds,
+dispatch releases, fetch Git objects, or delete retained Actions artifacts.
+
+Unsupported or ambiguous layouts stop before any files are written. These include
+legacy pipelines, closed-build importers, aliases on changed artifact edges,
+adapters used by ordinary CI, opaque remote build producers and shared fuzz
+revisions that still upload unscoped artifacts. Closed-build scripts can import
+artifacts by exact name; their importers and workflow must be reviewed together.
+Such revisions need a separately reviewed producer upgrade; changing only the
+collector would leave it without a matching input. The pinned producer is checked
+from its exact local Git object, with replacement objects and lazy fetching disabled.
+This requires Git with the global `--no-lazy-fetch` option; an unsupported option
+or missing local object stops before writes, without falling back to a fetch.
+Workflow files and policy text are read and written as UTF-8 on every platform.
+
+Every ordinary release artifact name now ends in
+`-run-<run_id>-attempt-<run_attempt>`. A full same-run retry can retain previous
+attempts without mixing their payloads. Before publication starts, use
+**Re-run all jobs** only if the allocator and release policy permit reuse of that
+reservation, so every required producer creates inputs for the same new attempt.
+Re-running only a failed job can leave no current inputs, or an incomplete set;
+older packages must not fill those gaps. Once publication starts, or its result
+is partial or uncertain, inspect existing tags, releases and assets before a
+policy-authorized new run. Never reset the ledger or overwrite published assets.
+See [publication-phase retry rules](VERSIONING.md#package-identity-across-reruns).
+Duplicate payload names remain errors, even when their bytes match.
+
+Name selection does not add receipt verification. This mode leaves vendored
+runtimes unchanged. Before qualifying releases, confirm that the consumer's
+publisher verifies source, repository, run and attempt; older receipt/publisher
+code needs a separately reviewed runtime update. Platform completeness requires
+a source-declared set of required producer receipts plus package-specific checks:
+a valid receipt for one platform does not establish that all required platforms
+were built. The regression suite
+uses synthetic packages with the toolkit's actual selector, collector and receipt
+verifiers; it does not certify an older consumer runtime, a live release retry or
+device acceptance.
+
+## Automatic version preparation
+
+Run `python3 scripts/release.py prepare-version --pr` from the clean default-branch HEAD. The command refreshes tags and opens a PR with synchronized owned version fields. An existing unreleased base is retained; use `--bump minor`, `--bump major`, or `--version X.Y.Z` for explicit intent. See [version plans](VERSIONING.md) for build overlays, the dedicated allocation ledger and recovery.
+
+A local candidate package also needs the saved `.release-plan.json` at its exact source commit. Restore the `version_plan` object from the published `release-manifest.json` as `.release-plan.json` in a disposable checkout. Apply the recorded version fields with `python3 scripts/apply_release_plan.py --root . --plan .release-plan.json` before `release.py package`; do not invent a tag or native counter locally. Ordinary development builds can use the project's native build command and explicitly local version identity.
+
+### Migrate package receipt identity without replacing the release engine
+
+For an existing public hosted versioned release, the toolkit can migrate reviewed
+receipt, publisher and signing-preparation code without replacing action pins,
+workflow adapters, package policy, or unrelated release APIs:
+
+```sh
+python3 scripts/install_release.py /path/to/consumer --release-receipts-only --check
+python3 scripts/install_release.py /path/to/consumer --release-receipts-only
+```
+
+`--check` reports pending changes without writing. The migration recognizes
+reviewed complete source shapes only. Unknown customizations, partly updated
+functions or mixed old/new receipt, publisher and signer files require explicit
+review; the renderer refuses the complete update before writing anything.
+The generated header and detached-provenance requirement are preserved.
+
+After migration, run a fresh, complete build of all required package producers in
+one workflow attempt. The publisher verifies the independently supplied repository,
+run ID, attempt and source SHA against every package receipt. Pre-migration receipts
+without producer identity cannot qualify fresh package publication through this
+migrated publisher. Existing historical promotion and retained-evidence validation
+remain separate and unchanged. A failed-job-only retry cannot
+fill missing current-attempt packages from an earlier attempt; regenerate the full
+coherent package set instead. Existing release approval and acceptance policies
+still apply.
+
+Offline creation and inspection remain supported without an Actions identity, but
+an offline receipt cannot qualify fresh publication through the migrated publisher.
+Receipt coverage proves that
+the staged files have matching receipts; package-set completeness is a separate
+check for targets explicitly listed in `versioning.artifacts`. It does not infer
+all intended platforms from workflow names. To require every intended producer,
+declare `versioning.required_build_receipts` and apply `--release-inventory-only`
+as described below. No release is dispatched by this mode.
+
+### Require the complete set of package producers
+
+Declare `versioning.required_build_receipts` as a nonempty list of exact receipt
+filenames after reviewing every release-build matrix and conditional producer.
+Each complete filename must be at most 200 ASCII characters, matching the release
+asset staging limit; longer names are rejected during policy validation.
+Include the final signature receipt when the publisher consumes one. For example,
+an ordinary package and a later signing job require:
+
+```json
+"required_build_receipts": [
+  "release-inputs-package.json",
+  "release-inputs-signature.json"
+]
+```
+
+Do not include `release-inputs-fuzz.json`: the authenticated RC validation receipt
+is checked and separated from package receipts before this inventory check.
+An intentionally smaller release scope needs its own reviewed policy; a skipped
+producer cannot silently reduce the declared set.
+
+For runtimes that already have package producer identity checks, apply only the
+reviewed inventory delta with:
+
+```sh
+python3 scripts/install_release.py /path/to/consumer --release-inventory-only --check
+python3 scripts/install_release.py /path/to/consumer --release-inventory-only
+```
+
+This mode changes only the known version-plan validator, receipt validator and
+publisher. It does not infer or rewrite policy, workflow pins or signing code.
+Unknown or partially migrated files fail before any changes are written.
+The final fresh publisher authenticates each receipt's repository, source, run
+and attempt, then rejects missing, duplicate or unexpected producer receipts.
+Pre-signing validation remains separate because signature receipts do not yet
+exist at that stage. Historical RC promotion retains its original source policy.
+
+Update the declared set whenever producer jobs or matrices change. Receipt-set
+completeness does not prove every package format inside a producer group; retain
+declared artifact metadata checks and release asset verification.

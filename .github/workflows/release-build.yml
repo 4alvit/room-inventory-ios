@@ -22,11 +22,11 @@ on:
         description: Tree validated by the PR iOS job
         required: false
         type: string
+        default: ''
       release_plan_artifact:
         description: Artifact containing the frozen .release-plan.json for this candidate
         required: true
         type: string
-        default: ''
 permissions:
   contents: read
 jobs:

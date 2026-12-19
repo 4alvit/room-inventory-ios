@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "toolkit_revision": "ef16a77cdbcd5b8e3073c91fcba7dc0dc2694a5d"
+    "toolkit_revision": "fb3079095ed6bd29b80a24247c3aca898e0325ba"
   },
   "repository": "4alvit/room-inventory-ios",
   "mode": "release",
@@ -18,7 +18,7 @@
   "artifact_pattern": "release-assets*",
   "version_file": "VERSION",
   "release_notes": "CHANGELOG.md",
-  "toolkit_revision": "ef16a77cdbcd5b8e3073c91fcba7dc0dc2694a5d",
+  "toolkit_revision": "fb3079095ed6bd29b80a24247c3aca898e0325ba",
   "change_scope": {
     "documentation_paths": [
       "Core/README.md"
@@ -61,7 +61,7 @@
     "required_build_receipts": [
       "release-inputs-simulator.json"
     ],
-    "toolkit_revision": "ef16a77cdbcd5b8e3073c91fcba7dc0dc2694a5d"
+    "toolkit_revision": "fb3079095ed6bd29b80a24247c3aca898e0325ba"
   },
   "version_state": {
     "file": "VERSION"

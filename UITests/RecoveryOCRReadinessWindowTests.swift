@@ -380,4 +380,58 @@ final class RecoveryOCRReadinessWindowTests: XCTestCase {
         XCTAssertTrue(capturedError is InvalidSnapshot)
         XCTAssertEqual(calls, 1)
     }
+
+    func testEachReadIsBoundedOnItsOwnNotAsASum() throws {
+        // The failing shape: four reads well inside the bound, then one that
+        // takes most of it. A shared purse expired here; a per-read bound does
+        // not, and the gesture still follows the read that admitted it.
+        var now = 0.0
+        let window = RecoveryOCRReadinessWindow(clock: { now })
+        now += 0.5
+        try window.performRead(stage: .currentFrame) { now += 0.15 }
+        try window.performRead(stage: .coordinate) { now += 0.15 }
+        try window.performRead(stage: .currentFrame) { now += 9.5 }
+        XCTAssertNoThrow(try window.admitGesture(stage: .gestureAdmission))
+        XCTAssertThrowsError(try window.remaining(stage: .currentFrame)) {
+            XCTAssertEqual($0 as? RecoveryOCRReadinessWindow.Failure, .expired)
+        }
+    }
+
+    func testAReadThatCrossesTheBoundFailsAtItsOwnStage() throws {
+        for elapsed in [10.0, 10.001] {
+            var now = 0.0
+            let window = RecoveryOCRReadinessWindow(clock: { now })
+            XCTAssertThrowsError(try window.performRead(stage: .currentFrame) { now += elapsed }) {
+                XCTAssertEqual($0 as? RecoveryOCRReadinessWindow.Failure, .expired)
+            }
+            XCTAssertEqual(now, elapsed)
+        }
+    }
+
+    func testTheGestureMustFollowTheReadThatAdmittedIt() throws {
+        var now = 0.0
+        let window = RecoveryOCRReadinessWindow(clock: { now })
+        now += 0.2
+        XCTAssertThrowsError(try window.admitGesture(stage: .gestureAdmission)) {
+            XCTAssertEqual($0 as? RecoveryOCRReadinessWindow.Failure, .expired)
+        }
+        try window.performRead(stage: .currentFrame) { now += 0.2 }
+        now += 10.001
+        XCTAssertThrowsError(try window.admitGesture(stage: .gestureAdmission)) {
+            XCTAssertEqual($0 as? RecoveryOCRReadinessWindow.Failure, .expired)
+        }
+        try window.performRead(stage: .currentFrame) { now += 0.2 }
+        XCTAssertNoThrow(try window.admitGesture(stage: .gestureAdmission))
+    }
+
+    func testAnInvalidAllowanceCannotAdmitAReadOrAGesture() throws {
+        var now = 0.0
+        let window = RecoveryOCRReadinessWindow(timeout: 31, clock: { now })
+        XCTAssertThrowsError(try window.performRead(stage: .currentFrame) { now += 0.1 }) {
+            XCTAssertEqual($0 as? RecoveryOCRReadinessWindow.Failure, .invalidAllowance)
+        }
+        XCTAssertThrowsError(try window.admitGesture(stage: .gestureAdmission)) {
+            XCTAssertEqual($0 as? RecoveryOCRReadinessWindow.Failure, .invalidAllowance)
+        }
+    }
 }

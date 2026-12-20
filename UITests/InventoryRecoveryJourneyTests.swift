@@ -478,16 +478,18 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
         try ledger.require("OCR \(id) entire switch is unobscured", checks.values.allSatisfy { $0 })
         let startOffset = CGVector(dx: frame.width * 0.25, dy: frame.height * 0.5)
         let endOffset = CGVector(dx: frame.width * 0.75, dy: frame.height * 0.5)
-        let origin = try window.perform(stage: .coordinate) { toggle.coordinate(withNormalizedOffset: .zero) }
-        let start = try window.perform(stage: .coordinate) { origin.withOffset(startOffset) }
-        let end = try window.perform(stage: .coordinate) { origin.withOffset(endOffset) }
-        // Read the actual shared screen origin, then the full current frame.
-        // withOffset uses absolute screen-point vectors; no cache is assumed.
-        let originPoint = try window.perform(stage: .origin) { origin.screenPoint }
-        let liveFrame = try window.perform(stage: .currentFrame) { toggle.frame }
-        guard liveFrame == frame, originPoint == liveFrame.origin else {
-            throw RecoveryJourneyFailure.assertion("OCR \(id) live frame/origin", "changed", "admitted full frame and screen origin")
+        // Read the full current frame once, then derive the origin from it.
+        // withOffset uses absolute screen-point vectors; the read is bounded on
+        // its own, and the gesture below must be the next thing that happens.
+        let liveFrame = try window.performRead(stage: .currentFrame) { toggle.frame }
+        guard liveFrame == frame else {
+            throw RecoveryJourneyFailure.assertion("OCR \(id) live frame", "changed", "admitted full frame")
         }
+        let originPoint = liveFrame.origin
+        let origin = try window.performRead(stage: .coordinate) { toggle.coordinate(withNormalizedOffset: .zero) }
+        // Offsets are local vector arithmetic on the admitted origin, not reads.
+        let start = origin.withOffset(startOffset)
+        let end = origin.withOffset(endOffset)
         let startPoint = CGPoint(x: originPoint.x + startOffset.dx, y: originPoint.y + startOffset.dy)
         let endPoint = CGPoint(x: originPoint.x + endOffset.dx, y: originPoint.y + endOffset.dy)
         guard startPoint == dragStart, endPoint == dragEnd,
@@ -500,7 +502,9 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
         // an activation redraws its thumb here; an identical region after the
         // allowance is evidence that the event never reached the control.
         let admittedRegion = RecoveryOCRSwitchRegion.capture(frame: frame)
-        _ = try window.remaining(stage: .gestureAdmission) // Geometry and evidence cannot authorize a late gesture.
+        // The gesture must follow the read that admitted it, not the sum of the
+        // reads before it.
+        try window.admitGesture(stage: .gestureAdmission)
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         // Probe immediately: XCTest's first predicate poll can spend a second
         // of this allowance before starting an already slow remote query.
@@ -616,17 +620,17 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
         }
         // Second and final activation at the same admitted screen points.
         let admission = RecoveryOCRReadinessWindow()
-        let retryOrigin = try admission.perform(stage: .origin) { origin.screenPoint }
-        let retryFrame = try admission.perform(stage: .currentFrame) { toggle.frame }
+        let retryFrame = try admission.performRead(stage: .currentFrame) { toggle.frame }
         let retryStart = try admission.perform(stage: .coordinate) { start.screenPoint }
         let retryEnd = try admission.perform(stage: .coordinate) { end.screenPoint }
-        guard retryFrame == frame, retryOrigin == frame.origin,
+        guard retryFrame == frame,
               retryStart == startPoint, retryEnd == endPoint else {
             _ = record("cancelled")
             throw RecoveryJourneyFailure.assertion("OCR \(id) retry activation geometry",
                 "frame=\(box(retryFrame)); start=\(retryStart); end=\(retryEnd)",
                 "the admitted frame and endpoints unchanged by the canary")
         }
+        try admission.admitGesture(stage: .gestureAdmission)
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         let retryWindow = RecoveryOCRSelectionWindow()
         let (retryObservation, retryError, retryResult) = awaitSelection(retryWindow)

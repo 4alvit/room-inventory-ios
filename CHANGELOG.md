@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bound each remote OCR readiness read on its own instead of sharing one ten-second purse with every read before it, and take the screen origin from the admitted frame instead of a second read: a hosted simulator that answers four reads in 0.3 seconds and one in 9.5 now admits the gesture, while a single read that reaches the bound still fails at its own stage and the gesture must follow the read that admitted it.
+
 - Repeat a failing Recovery attempt's explanation on the job log, before the packet is assembled: one closed-vocabulary summary naming the failed command and its primary error, then at most 80 lines and 16 KiB of that command's stdout and stderr, so a stalled artifact upload can no longer leave a red run that says nothing.
 
 - Permit one bounded second OCR activation only when the first left no trace — the exact switch still reads `0`, its admitted frame is unmoved and its pixels are identical — and only after a reversible scroll canary proves the input channel delivers events; refusal keeps the existing single-activation failure, the canary can cancel a retry but never authorise one, and every outcome is recorded.

@@ -51,9 +51,6 @@ private final class OCRFixture {
     var endpointOffset = 0.0
     var liveFrameOverride: CGRect?
     var wrongOwner = false
-    var producedNormalizedOffset = 0.0
-    var pointRounding = 0.0
-    var reverseNormalizedX = false
     var currentFrame: CGRect { liveFrameOverride ?? frame.offsetBy(dx: endpointOffset, dy: 0) }
     var snapshotError = false
     var snapshotSwitchCount = 1
@@ -126,7 +123,7 @@ private final class OCRFixtureElement {
     var isHittable: Bool { f.event("hit:\(identity)"); return f.hittable }
     func coordinate(withNormalizedOffset point: CGVector) -> OCRFixtureCoordinate {
         f.event("coordinate:\(identity):\(point.dx)")
-        return OCRFixtureCoordinate(self, CGVector(dx: point.dx + f.producedNormalizedOffset, dy: point.dy))
+        return OCRFixtureCoordinate(self, CGVector(dx: point.dx, dy: point.dy))
     }
 }
 @MainActor
@@ -151,8 +148,7 @@ private final class OCRFixtureCoordinate {
     }
     var screenPoint: CGPoint {
         f.event("point:\(identity):\(normalized.dx):\(offset.dx)")
-        let x = f.reverseNormalizedX ? 1 - normalized.dx : normalized.dx
-        return CGPoint(x: f.currentFrame.minX + f.currentFrame.width * x + offset.dx + f.pointRounding + (f.wrongOwner ? 50 : 0),
+        return CGPoint(x: f.currentFrame.minX + f.currentFrame.width * normalized.dx + offset.dx,
                        y: f.currentFrame.minY + f.currentFrame.height * normalized.dy + offset.dy)
     }
     func press(forDuration: Double, thenDragTo other: OCRFixtureCoordinate, withVelocity: Velocity, thenHoldForDuration: Double) {
@@ -202,6 +198,8 @@ private struct RecoveryOCRReadinessWindow {
     init() { let f = OCRFixture.current!; actual = .init(clock: { f.now }) }
     func remaining(stage: Stage? = nil) throws -> TimeInterval { try actual.remaining(stage: stage) }
     func perform<T>(stage: Stage? = nil, _ body: () throws -> T) throws -> T { try actual.perform(stage: stage, body) }
+    func performRead<T>(stage: Stage? = nil, _ body: () throws -> T) throws -> T { try actual.performRead(stage: stage, body) }
+    func admitGesture(stage: Stage) throws { try actual.admitGesture(stage: stage) }
     func probe<T>(snapshotStage: Stage? = nil, stateStage: Stage? = nil,
                   hittabilityStage: Stage? = nil, snapshot: () throws -> T,
                   stateReady: (T) throws -> Bool, hittable: () throws -> Bool) throws -> T? {
@@ -248,9 +246,9 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
         XCTAssertEqual(f.events.filter { $0 == "bind" }.count, 1)
         XCTAssertEqual(f.events.filter { $0.hasPrefix("coordinate:") }, ["coordinate:1:0.0"])
         XCTAssertEqual(f.events.filter { $0.hasPrefix("offset:") }, ["offset:1:15.25", "offset:1:45.75"])
-        XCTAssertEqual(f.events.filter { $0.hasPrefix("point:") }, ["point:1:0.0:0.0"])
+        XCTAssertFalse(f.events.contains { $0.hasPrefix("point:") })
         XCTAssertEqual(f.events.filter { $0.hasPrefix("frame:") }, ["frame:1"])
-        XCTAssertEqual(f.events.suffix(3), ["frame:1", "drag:1:1", "selected-snapshot"])
+        XCTAssertEqual(f.events.suffix(3), ["offset:1:45.75", "drag:1:1", "selected-snapshot"])
         XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }, ["drag:1:1"])
         XCTAssertTrue(f.events.contains("selected-snapshot"))
     }
@@ -284,11 +282,12 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
         XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }, ["drag:2:2"])
         XCTAssertFalse(f.events.contains("hit:1"))
     }
-    @MainActor func testActualOCRLateOrEqualRemoteStageNeverAdmitsNextOperation() {
-        let ordered = ["bind", "hit:1", "coordinate:1:0.0", "offset:1:15.25", "offset:1:45.75", "point:1:0.0:0.0", "frame:1"]
-        for stage in ordered {
+    @MainActor func testActualOCRSingleReadBeyondTheBoundNeverGestures() {
+        // The allowance bounds one read, so a read that itself crosses it fails
+        // at that stage and no gesture follows.
+        for stage in ["frame:1", "coordinate:1:0.0"] {
             for elapsed in [10.0, 10.001] {
-                let f = fixture(); f.onEvent = { if $0 == stage { f.now = elapsed } }
+                let f = fixture(); f.onEvent = { if $0 == stage { f.now += elapsed } }
                 XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
                 XCTAssertEqual(f.events.last, stage)
             }
@@ -314,10 +313,12 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
         XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
         XCTAssertFalse(f.events.contains { $0.hasPrefix("coordinate:") })
     }
-    @MainActor func testActualOCRGeometryEvidenceConsumesOriginalReadinessBudget() {
+    @MainActor func testActualOCREvidenceSpentBeforeTheAdmittedReadStillAdmits() throws {
+        // Geometry and pixel evidence are not reads. The frame read that
+        // authorizes the gesture happens after them and is fresh, and the
+        // comparison against the admitted snapshot still has to pass.
         let f = fixture(); f.onEvent = { if $0 == "geometry-evidence" { f.now = 10 } }
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
-        XCTAssertFalse(f.events.contains { $0.hasPrefix("coordinate:") })
+        try OCRBody(f).run(); XCTAssertEqual(f.activationCount, 1)
     }
     @MainActor func testActualOCRChangedEndpointsNeverGesture() {
         let f = fixture(); f.endpointOffset = 1
@@ -345,36 +346,39 @@ final class RecoveryOCRSelectionRegressionTests: XCTestCase {
         let f = fixture(); f.liveFrameOverride = CGRect(x: 309, y: 348, width: 61, height: 36)
         XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
     }
-    @MainActor func testChangedActualOriginIsRejected() {
-        let f = fixture(); f.wrongOwner = true
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
+    @MainActor func testActualOCRGestureOriginIsTheOneAdmittedFrame() throws {
+        // The screen origin is the admitted frame's origin; no second remote
+        // read may resolve or re-normalize it before the gesture.
+        let f = fixture(); try OCRBody(f).run()
+        XCTAssertFalse(f.events.contains { $0.hasPrefix("point:") })
+        XCTAssertFalse(f.events.contains { $0.hasPrefix("owner:") })
+        XCTAssertEqual(f.events.filter { $0.hasPrefix("frame:") }, ["frame:1"])
+        XCTAssertEqual(f.activationCount, 1)
     }
-    @MainActor func testWrongNormalizedProducerArgumentIsRejected() {
-        let f = fixture(); f.producedNormalizedOffset = 0.1
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
-    }
-    @MainActor func testActualOriginRoundingDiscrepancyIsRejected() {
-        let f = fixture(); f.pointRounding = 0.25
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
-    }
-    @MainActor func testActualOriginRotationDiscrepancyIsRejected() {
-        let f = fixture(); f.reverseNormalizedX = true
-        XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
-    }
-    @MainActor func testBothLiveObservationCostsStillConsumeOriginalTenSeconds() {
+    @MainActor func testActualOCRIndependentReadsWithinTheBoundStillGesture() throws {
+        // Two reads of five seconds each: neither crosses the bound, so the
+        // gesture is admitted. A shared purse made this the failing shape.
         let f = fixture()
         f.onEvent = { event in
             if event == "bind" { f.now += 2 }
-            if event.hasPrefix("point:") || event.hasPrefix("frame:") { f.now += 5 }
+            if event.hasPrefix("frame:") { f.now += 5 }
+            if event.hasPrefix("coordinate:") { f.now += 5 }
         }
+        try OCRBody(f).run()
+        XCTAssertEqual(f.activationCount, 1)
+        XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }, ["drag:1:1"])
+    }
+    @MainActor func testActualOCRGestureAfterAStaleAdmittedFrameNeverFires() {
+        // The gesture must follow the read that admitted it.
+        let f = fixture()
+        f.onEvent = { event in if event.hasPrefix("offset:") { f.now += 10.001 } }
         XCTAssertThrowsError(try OCRBody(f).run()); XCTAssertEqual(f.activationCount, 0)
-        XCTAssertEqual(f.now, 12)
     }
     @MainActor func testSourceUsesFixedAbsoluteVectorsFromOneOrigin() throws {
         let f = fixture(); try OCRBody(f).run()
         XCTAssertEqual(f.events.filter { $0.hasPrefix("coordinate:") }.count, 1)
         XCTAssertEqual(f.events.filter { $0.hasPrefix("offset:") }, ["offset:1:15.25", "offset:1:45.75"])
-        XCTAssertEqual(f.events.filter { $0.hasPrefix("point:") }.count, 1)
+        XCTAssertEqual(f.events.filter { $0.hasPrefix("point:") }.count, 0)
         XCTAssertEqual(f.events.filter { $0.hasPrefix("frame:") }.count, 1)
         XCTAssertEqual(f.events.filter { $0.hasPrefix("drag:") }, ["drag:1:1"])
     }

@@ -899,7 +899,22 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
                     try tap(local, app: app)
                 }
             case .browse:
-                try tap(app.buttons["Browse"], app: app)
+                // The sheet can settle from its sidebar root into a location
+                // between the observation that classified this state and this
+                // action. Acting on that stale classification found no Browse
+                // control and recorded a missing match, which with
+                // continueAfterFailure = false ended the journey instead of
+                // reaching the reclassification below. Only a Browse control
+                // counted by this fresh query authorizes the action.
+                let browse = app.buttons.matching(NSPredicate(
+                    format: "identifier == %@ OR label == %@", "Browse", "Browse"))
+                guard browse.count == 1 else {
+                    navigationActions += 1
+                    state = try waitForFilesNavigationState(folder, localTitle: localTitle,
+                                                            app: app, initial: false)
+                    continue
+                }
+                try tap(browse.element(boundBy: 0), app: app)
             case .back:
                 try tap(filesBackButton(app: app), app: app)
             case .targetFolder, .localRoot:
@@ -1122,12 +1137,25 @@ final class InventoryRecoveryJourneyTests: XCTestCase {
 
     private func tap(_ target: XCUIElement, app: XCUIApplication, scroll: Bool = false) throws {
         if scroll { try reveal(target, app: app) }
-        if !target.exists { try ledger.require("control exists", target.waitForExistence(timeout: 10)) }
-        if !target.isHittable || !target.isEnabled {
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true AND enabled == true"), object: target)
-            try ledger.require("control interactive", XCTWaiter.wait(for: [ready], timeout: 10) == .completed)
+        // Presence is re-read before every attribute read. A predicate
+        // expectation over a control that the sheet replaced reported a missing
+        // match as a test issue, which continueAfterFailure = false turns into
+        // the end of the journey instead of a bounded, reported failure.
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        while true {
+            if !target.exists {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                if remaining <= 0 || !target.waitForExistence(timeout: remaining) {
+                    try ledger.require("control exists", false)
+                }
+                continue
+            }
+            if target.isHittable && target.isEnabled { target.tap(); return }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(min(0.1, remaining)))
         }
-        target.tap()
+        try ledger.require("control interactive", false)
     }
 
     private func waitForDismissal(_ query: XCUIElementQuery) throws {

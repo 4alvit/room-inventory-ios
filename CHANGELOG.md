@@ -20,6 +20,8 @@
 
 - Give the single Recovery Photos authorization command the same bounded cold-start allowance as app installation, retaining the original startup deadline, resource checks and cleanup reserve.
 - Request name-field focus once after the sheet finishes appearing, and wait for the software keyboard during bounded autofocus setup before native input.
+
+- Keep a Save-to-Files control that the sheet has already replaced from ending the journey: a control whose match vanished is reported as a bounded assertion, and the Browse action reclassifies the navigation state instead of acting on a stale classification.
 - Match name-field readiness to the interaction: keep live hit testing for tap-based entry, and use unique native input plus exact echo for the already-autofocused field without an unused coordinate hit query. Retain the keyboard setup and input deadlines.
 - Validate the absolute runtime-readiness deadline during evidence retention so floating-point subtraction cannot reject a successful Recovery run, while retaining the 30-second bound and late-result rejection.
 - Bind export-return checks to the snapshot-selected home's stable accessibility ID in Recovery and RC, retaining unique identity, overlay rejection, one live interaction check and the 30-second deadline.

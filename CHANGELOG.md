@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.1] - Unreleased
 
 - Permit one bounded second OCR activation only when the first left no trace — the exact switch still reads `0`, its admitted frame is unmoved and its pixels are identical — and only after a reversible scroll canary proves the input channel delivers events; refusal keeps the existing single-activation failure, the canary can cancel a retry but never authorise one, and every outcome is recorded.
 

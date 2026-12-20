@@ -504,6 +504,31 @@ gesture admission. Keeping the probe inside the waiter preserves
 this is not a promise of termination at exactly 10.000
 seconds, because XCTest's watchdog has its own scheduling grace.
 
+### One allowance per remote read, not one purse for the sequence
+
+The same ten seconds now bounds each remote read on its own instead of the sum
+of every read since the window opened. Hosted run `50503323716` (2026-12-19,
+image `20261216.0451.1`) reached the model switch with the readiness probe
+answering in about half a second, `coordinate` and `screenPoint` in 0.13–0.17
+seconds, and then one `toggle.frame` taking 9.5 seconds: it crossed a deadline
+that four earlier reads had already spent 1.3 seconds of, although the read
+alone fitted the bound. The recorded latency of that same run has a median of
+0.17 seconds and a maximum of 26.1 seconds, and the run of the same journey that
+passed on 2026-12-17 contains one 70.3-second observation inside a generous
+window, so the tail is a property of the host rather than of the application.
+
+`performRead` measures the read it wraps and fails at its own stage when that
+read alone reaches the allowance; `admitGesture` then requires the gesture to
+follow the read that admitted it within the same allowance. What the bound
+therefore still guarantees is the invariant that matters — the geometry
+authorising the tap is read live and unchanged at the moment of the tap, and
+`liveFrame == frame` plus the endpoint assertions still refuse a moved control.
+Local coordinate arithmetic (`withOffset`) is no longer timed as a read, and the
+separate `.origin` read is gone: the admitted frame supplies the origin, so the
+normalised-zero conversion is no longer independently asserted before the
+gesture. The post-activation value `1`, the pixel baseline, the retry gate and
+every ledger assertion are unchanged.
+
 In main run `41425796691`, the price switch was positively hittable immediately
 before readiness, but the first predicate probe started 1.032 seconds later.
 The application-root query then took 7.115 seconds, and the outer waiter

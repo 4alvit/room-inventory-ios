@@ -35,6 +35,11 @@ struct RecoveryOCRReadinessWindow {
     private let clock: () -> TimeInterval
     private let end: TimeInterval
     private let validAllowance: Bool
+    private let readAllowance: TimeInterval
+    /// The stamp survives copies of this value so a read and the gesture that
+    /// follows it always belong to the same admission.
+    private final class ReadStamp { var at: TimeInterval? }
+    private let lastRead = ReadStamp()
 
     static let coldKeyboardSetupAllowance: TimeInterval = 90
 
@@ -48,6 +53,7 @@ struct RecoveryOCRReadinessWindow {
     private init(coldKeyboardSetupClock clock: @escaping () -> TimeInterval) {
         self.clock = clock
         validAllowance = true
+        readAllowance = Self.coldKeyboardSetupAllowance
         end = clock() + Self.coldKeyboardSetupAllowance
     }
 
@@ -55,7 +61,41 @@ struct RecoveryOCRReadinessWindow {
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.clock = clock
         validAllowance = timeout.isFinite && timeout > 0 && timeout <= 30
+        readAllowance = timeout
         end = clock() + timeout
+    }
+
+    /// One remote read, bounded on its own.
+    ///
+    /// The allowance bounds how long a single read may take, not the sum of
+    /// every read before it. A hosted simulator answered four independent
+    /// queries in 0.3 s and then one in 9.5 s: under a shared purse that read
+    /// expired although it fit the bound alone. What must not go stale is the
+    /// admitted geometry at the moment of the gesture, which `admitGesture`
+    /// checks against this read.
+    func performRead<Value>(stage: Stage?, _ operation: () throws -> Value) throws -> Value {
+        do {
+            guard validAllowance else { throw Failure.invalidAllowance }
+            let started = clock()
+            let value = try operation()
+            guard clock() - started < readAllowance else { throw Failure.expired }
+            lastRead.at = clock()
+            return value
+        } catch {
+            report(stage: stage, error: error)
+            throw error
+        }
+    }
+
+    /// The gesture immediately follows the read that admitted it.
+    func admitGesture(stage: Stage) throws {
+        do {
+            guard validAllowance else { throw Failure.invalidAllowance }
+            guard let at = lastRead.at, clock() - at < readAllowance else { throw Failure.expired }
+        } catch {
+            report(stage: stage, error: error)
+            throw error
+        }
     }
 
     func remaining(stage: Stage? = nil) throws -> TimeInterval {

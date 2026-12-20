@@ -479,7 +479,12 @@ on source `753be01` exposed an empty, transparent `Toolbar` spanning the underly
 item screen while the OCR sheet and its model switch were visibly unobscured.
 The old whole-container check rejected the switch before tapping it. Navigation
 bars, tab bars and keyboards still use their full frames; alerts still block the
-action. One immutable application snapshot supplies the form, switch and chrome
+action. A navigation action whose control has
+already been replaced by the settling sheet is reclassified rather than acted on,
+and a control whose match disappears while its readiness is being read is
+reported as an ordinary bounded assertion instead of being recorded by XCTest as
+a missing match, which `continueAfterFailure = false` would turn into the end of
+the run (local run, 2026-12-20, `Browse` in the Save-to-Files sidebar root). One immutable application snapshot supplies the form, switch and chrome
 geometry, and a bounded `ROOM_OCR_TAP_GEOMETRY` record reports those inputs,
 `activation=verified_switch_drag`, both drag endpoints, `checked_region=entire_switch_frame`, and
 individual checks before the single activation. Readiness uses that same

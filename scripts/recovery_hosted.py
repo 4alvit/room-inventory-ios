@@ -1203,6 +1203,79 @@ def small_failure_diagnostic(work, context, guard):
     return report
 
 
+EVIDENCE_STREAM_LINES, EVIDENCE_STREAM_BYTES = 80, 16 * 1024
+
+
+def _log_excerpt(path, source, lines=EVIDENCE_STREAM_LINES, cap=EVIDENCE_STREAM_BYTES):
+    """Read one already-written log tail; never re-runs or re-queries native state."""
+    try:
+        with path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            start = max(0, size - cap)
+            stream.seek(start)
+            raw = stream.read(cap + 1)[:cap]
+    except OSError as error:
+        return ["ROOM_RECOVERY_FAILURE_STREAM source=" + source + " status=OMITTED error_type="
+                + type(error).__name__ + " errno=" + str(getattr(error, "errno", None))]
+    text = raw.decode("utf-8", "replace").splitlines()
+    if start != 0 and text:
+        text = text[1:]  # A partial first line is never presented as a whole one.
+    kept, used = [], 0
+    for line in reversed(text[-lines:]):
+        line = line[:512]
+        used += len(line.encode()) + 1
+        if used > cap:
+            break
+        kept.append(line)
+    kept.reverse()
+    return ["ROOM_RECOVERY_FAILURE_STREAM source=" + source + " status=COPIED bytes=" + str(size)
+            + " retained_lines=" + str(len(kept)) + " truncated=" + str(start != 0).lower(),
+            *kept, "ROOM_RECOVERY_FAILURE_STREAM_END"]
+
+
+def emit_failure_evidence(work, context, report, write=None):
+    """Repeat a bounded failure excerpt on the job log.
+
+    The uploaded packet is the durable record, but an artifact upload can stall
+    and then a red run explains nothing at all. The job log is retained without
+    that dependency, so the same closed summary and bounded tails are written
+    there too. This only reads files an earlier step produced.
+    """
+    files = report.get("files") if isinstance(report, dict) else None
+    command = report.get("failed_command") if isinstance(report, dict) else None
+    # A name outside the diagnostic's own vocabulary never authorizes a read.
+    command = command if isinstance(command, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", command) else None
+    summary = {"schema_version": 1, "channel": "job_log",
+               "status": report.get("status") if isinstance(report, dict) else None,
+               "failed_command": command,
+               "controller_exit_code": context.get("controller_exit_code"),
+               "primary_error": context.get("primary_error"),
+               "small_diagnostic_error": context.get("small_diagnostic_error"),
+               "files": sorted(files) if isinstance(files, dict) else []}
+    block = ["ROOM_RECOVERY_FAILURE_EVIDENCE " + json.dumps(summary, sort_keys=True)]
+    if command is not None:
+        for suffix in ("stdout", "stderr"):
+            source = "run/logs/" + command + "." + suffix
+            block.extend(_log_excerpt(Path(work) / source, source))
+    block.append("ROOM_RECOVERY_FAILURE_EVIDENCE_END")
+    raw = ("\n".join(block) + "\n").encode()
+    try:
+        (write or _write_log)(raw)
+    except OSError:
+        pass  # A stopped log reader cannot replace the run's own outcome.
+
+
+def _write_log(raw):
+    """A stopped pipe reader must not make final reporting unbounded."""
+    descriptor = sys.stdout.fileno()
+    os.set_blocking(descriptor, False)
+    try:
+        os.write(descriptor, raw)
+    finally:
+        os.set_blocking(descriptor, True)
+
+
 def run_hosted(expected, *, root=ROOT, env=None, clock=time.monotonic, disk_usage=shutil.disk_usage):
     env = dict(os.environ if env is None else env)
     start = clock()
@@ -1346,12 +1419,21 @@ def run_hosted(expected, *, root=ROOT, env=None, clock=time.monotonic, disk_usag
                 retention_guard()
                 controller.write_json(work / "preflight/adapter-result.json", context)
                 if code != 0 or not (work / "run/result.json").exists():
+                    diagnostic_report = None
                     try:
-                        small_failure_diagnostic(work, context, retention_guard)
+                        diagnostic_report = small_failure_diagnostic(work, context, retention_guard)
                     except Exception as error:
                         # Diagnostic failure cannot replace the original outcome.
                         context["small_diagnostic_error"] = {"type": type(error).__name__}
                     retention_guard()
+                    # Publish the explanation before packaging, so a stalled
+                    # upload cannot leave a red run that says nothing.
+                    try:
+                        emit_failure_evidence(work, context, diagnostic_report)
+                    except Failure:
+                        raise
+                    except Exception as error:
+                        context["failure_evidence_error"] = {"type": type(error).__name__}
                 report = package_evidence(work, upload, context, retention_guard, collector=runner.collector if runner else None)
                 retention_guard()
                 failure_precedence = report.get("failure_precedence")

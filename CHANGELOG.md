@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Repeat a failing Recovery attempt's explanation on the job log, before the packet is assembled: one closed-vocabulary summary naming the failed command and its primary error, then at most 80 lines and 16 KiB of that command's stdout and stderr, so a stalled artifact upload can no longer leave a red run that says nothing.
+
 - Permit one bounded second OCR activation only when the first left no trace — the exact switch still reads `0`, its admitted frame is unmoved and its pixels are identical — and only after a reversible scroll canary proves the input channel delivers events; refusal keeps the existing single-activation failure, the canary can cancel a retry but never authorise one, and every outcome is recorded.
 
 - Admit Recovery's `DOCPicker.actionButton` by a freshly re-read frame instead of native hit testing, because `isHittable` raises `Activation point invalid and no suggested hit points based on element frame` for the remote picker instead of answering; an inadmissible frame stays pending, and the single tap lands at the centre of the re-read frame.

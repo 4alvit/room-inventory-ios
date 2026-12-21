@@ -2,6 +2,10 @@
 
 ## [0.1.1] - Unreleased
 
+- Bound each remote OCR readiness read on its own instead of sharing one ten-second purse with every read before it, and take the screen origin from the admitted frame instead of a second read: a hosted simulator that answers four reads in 0.3 seconds and one in 9.5 now admits the gesture, while a single read that reaches the bound still fails at its own stage and the gesture must follow the read that admitted it.
+
+- Repeat a failing Recovery attempt's explanation on the job log, before the packet is assembled: one closed-vocabulary summary naming the failed command and its primary error, then at most 80 lines and 16 KiB of that command's stdout and stderr, so a stalled artifact upload can no longer leave a red run that says nothing.
+
 - Permit one bounded second OCR activation only when the first left no trace — the exact switch still reads `0`, its admitted frame is unmoved and its pixels are identical — and only after a reversible scroll canary proves the input channel delivers events; refusal keeps the existing single-activation failure, the canary can cancel a retry but never authorise one, and every outcome is recorded.
 
 - Admit Recovery's `DOCPicker.actionButton` by a freshly re-read frame instead of native hit testing, because `isHittable` raises `Activation point invalid and no suggested hit points based on element frame` for the remote picker instead of answering; an inadmissible frame stays pending, and the single tap lands at the centre of the re-read frame.
@@ -18,6 +22,8 @@
 
 - Give the single Recovery Photos authorization command the same bounded cold-start allowance as app installation, retaining the original startup deadline, resource checks and cleanup reserve.
 - Request name-field focus once after the sheet finishes appearing, and wait for the software keyboard during bounded autofocus setup before native input.
+
+- Keep a Save-to-Files control that the sheet has already replaced from ending the journey: a control whose match vanished is reported as a bounded assertion, and the Browse action reclassifies the navigation state instead of acting on a stale classification.
 - Match name-field readiness to the interaction: keep live hit testing for tap-based entry, and use unique native input plus exact echo for the already-autofocused field without an unused coordinate hit query. Retain the keyboard setup and input deadlines.
 - Validate the absolute runtime-readiness deadline during evidence retention so floating-point subtraction cannot reject a successful Recovery run, while retaining the 30-second bound and late-result rejection.
 - Bind export-return checks to the snapshot-selected home's stable accessibility ID in Recovery and RC, retaining unique identity, overlay rejection, one live interaction check and the 30-second deadline.

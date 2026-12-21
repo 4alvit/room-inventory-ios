@@ -500,6 +500,17 @@ run/attempt/commit name and requests 14-day retention. Missing upload files or a
 upload error fail the job. Artifact publication itself remains a separate outcome
 from successful local packet assembly.
 
+A publication that stalls is invisible to the packet it is carrying. On
+2026-12-20 both preservation steps of one attempt timed out — the small
+diagnostic after one minute with no output, the compact packet during its blob
+upload — and that run left nothing behind to read. The adapter therefore repeats
+a bounded explanation on the job log before packaging: one closed-vocabulary
+summary line naming the failed command and its recorded primary error, then at
+most 80 lines and 16 KiB of that command's own stdout and stderr, each marked as
+copied or omitted. The log is the channel that survives an artifact outage, and
+it is written before the packet is assembled so a stalled retention deadline
+cannot suppress it either.
+
 If the UI test fails, the adapter preserves available partial data from only its
 owned, pinned containers: the two known namespace roots, generated exports and
 the unique journey Files folder. Missing data and uncertain origin remain marked

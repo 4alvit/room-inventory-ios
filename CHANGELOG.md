@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.1] - Unreleased
 
 - Bound each remote OCR readiness read on its own instead of sharing one ten-second purse with every read before it, and take the screen origin from the admitted frame instead of a second read: a hosted simulator that answers four reads in 0.3 seconds and one in 9.5 now admits the gesture, while a single read that reaches the bound still fails at its own stage and the gesture must follow the read that admitted it.
 
@@ -49,6 +49,23 @@
 - Handle the identified iOS keyboard introduction before querying the covered name field, retaining one real Continue action and a bounded check for a unique, interactive field.
 - Observe Files inline-folder rename and Save dismissal through live queries, retaining the ten-second deadline, exact destination-folder checks and exported-byte verification.
 - Share immediate, bounded dismissal queries across OCR, item editors, name entry, privacy and Files tests, preserving the original ten-second limit and rejecting late or failed observations.
+
+### Upgrade
+
+Install over 0.1.0 in place; nothing migrates. This release changes the repository's validation
+harness, CI workflows and release tooling, and leaves the app sources, the inventory manifest and the
+backup format at schema version 1, so existing inventories, original files and 0.1.0 backups open and
+restore unchanged. The marketing version is now assigned from `VERSION` when the project is generated
+instead of being written as a literal in `project.yml`, so an installed build still reports the
+released version.
+
+### Security
+
+No change to the app's exposed surface: no new entitlement, network endpoint, Keychain use or data
+handling, and Pro is still verified by StoreKit on the device. Two harness changes touch what leaves a
+runner: a failing recovery attempt now repeats a bounded excerpt of its own simulator test output on
+the job log, and that excerpt is test output only — the uploaded packet remains the authoritative
+evidence — while the recovery archive keeps its 14-day retention and its byte caps.
 
 ## [0.1.0] - development preview
 

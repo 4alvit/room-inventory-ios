@@ -150,6 +150,16 @@ jobs:
   recovery:
     name: Recovery journey
     needs: source-identity
+    # Held on the Xcode 27 image family: it is the only hosted label that provides the
+    # ImageOS / Xcode / simulator runtime triple `scripts/recovery-hosted-profile.json`
+    # validates, and GitHub publishes no label that selects an image revision
+    # (actions/runner-images lists one label pair per image; issue #81: no freeze).
+    # Measured: green on xcode-27-arm64/20261123.0387.2 at 2026-12-16 03:59Z, 2026-12-16
+    # 19:55Z and 2026-12-17 06:08Z; 37 consecutive DeadlineFailure reds on 20261216.0451
+    # from 2026-12-17 onward at commits that cannot touch the app (runs 50908529766,
+    # 50930239588, 50930268893). The pool reported 20261216.0451.1 on 2026-12-22.
+    # Lift this pin when a hosted Xcode 27 image revision is measured to complete the
+    # journey inside its existing bounds.
     runs-on: xcode-27
     timeout-minutes: 48
     permissions:

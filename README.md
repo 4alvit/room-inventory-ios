@@ -185,7 +185,7 @@ These checks do not disable the device network or replace a physical VoiceOver a
 ## Preview release
 
 The release engine is vendored from
-[`venus-os-ci-toolkit` at `755c2e6`](https://github.com/victron-venus/venus-os-ci-toolkit/tree/755c2e66fb1e79fc67d9e4c85ecffcc046b967db).
+[`venus-os-ci-toolkit` at `b3b8a6c`](https://github.com/victron-venus/venus-os-ci-toolkit/tree/b3b8a6c4fdc1bb0de93128f394ce4c9728a6ab9c).
 The reviewed policy is [`.release-policy.json`](.release-policy.json). Follow the
 [release strategy](RELEASING.md), [generated runbook](docs/release-workflow.md) and
 [application acceptance checklist](docs/release-checklist.md). Device compilation

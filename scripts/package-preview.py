@@ -258,7 +258,7 @@ def main() -> None:
         "swift": checked_output("swift", "--version"),
         "architectures": architectures,
         "minimum_ios": info.get("MinimumOSVersion"),
-        "toolkit_revision": "755c2e66fb1e79fc67d9e4c85ecffcc046b967db",
+        "toolkit_revision": "b3b8a6c4fdc1bb0de93128f394ce4c9728a6ab9c",
     }
     (OUTPUT / "preview-build.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (OUTPUT / "PREVIEW-README.txt").write_text(preview_notice)
